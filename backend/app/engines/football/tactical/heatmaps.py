@@ -1,3 +1,5 @@
+import math
+
 
 def calculate_player_heatmap(
     positions: list[tuple[float, float]],
@@ -42,6 +44,9 @@ def calculate_player_heatmap(
                 or isinstance(coordinate, bool)
             ):
                 raise ValueError("Las coordenadas deben ser numéricas.")
+
+            if not math.isfinite(coordinate):
+                raise ValueError("Las coordenadas deben ser números finitos.")
 
             if not 0 <= coordinate <= 100:
                 raise ValueError("Las coordenadas deben estar entre 0 y 100.")

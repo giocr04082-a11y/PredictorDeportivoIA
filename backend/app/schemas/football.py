@@ -1,11 +1,13 @@
+
+from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class DataEvidence(BaseModel):
     source: Optional[str] = None
-    updated_at: Optional[str] = None
+    updated_at: Optional[datetime] = None
     confirmed: Optional[bool] = None
 
 
@@ -18,9 +20,31 @@ class TeamContext(BaseModel):
     goals_conceded: Optional[int] = Field(default=None, ge=0)
     clean_sheets: Optional[int] = Field(default=None, ge=0)
 
+    @model_validator(mode="after")
+    def validate_team_stats(self):
+        results = (self.wins, self.draws, self.losses)
+
+        if self.matches_played is not None:
+            if all(value is not None for value in results):
+                if sum(results) != self.matches_played:
+                    raise ValueError(
+                        "Wins, draws and losses must equal matches played"
+                    )
+
+        if (
+            self.clean_sheets is not None
+            and self.matches_played is not None
+            and self.clean_sheets > self.matches_played
+        ):
+            raise ValueError(
+                "Clean sheets cannot exceed matches played"
+            )
+
+        return self
+
 
 class PlayerContext(BaseModel):
-    player_name: str
+    player_name: str = Field(min_length=1)
 
     minutes_played: Optional[int] = Field(default=None, ge=0)
     goals: Optional[int] = Field(default=None, ge=0)
@@ -37,6 +61,33 @@ class TacticalContext(BaseModel):
     formation: Optional[str] = None
     players_per_line: Optional[list[int]] = None
     heatmap_positions: Optional[list[tuple[float, float]]] = None
+
+    @model_validator(mode="after")
+    def validate_tactics(self):
+        if self.players_per_line is not None:
+            if any(value < 0 for value in self.players_per_line):
+                raise ValueError(
+                    "Players per line cannot contain negative values"
+                )
+
+            if not 2 <= len(self.players_per_line) <= 4:
+                raise ValueError(
+                    "Formation must contain between 2 and 4 outfield lines"
+                )
+
+            if sum(self.players_per_line) != 10:
+                raise ValueError(
+                    "Formation must account for 10 outfield players"
+                )
+
+        if self.heatmap_positions is not None:
+            for x, y in self.heatmap_positions:
+                if not (0 <= x <= 100 and 0 <= y <= 100):
+                    raise ValueError(
+                        "Heatmap coordinates must be between 0 and 100"
+                    )
+
+        return self
 
 
 class FootballAnalysisContext(BaseModel):

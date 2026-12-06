@@ -20,13 +20,21 @@ def register_player_availability(
 ) -> dict:
     """
     Registra la disponibilidad de un jugador.
+
     No inventa lesiones ni sanciones.
+    Las lesiones y sanciones requieren confirmación.
+    Las fechas se normalizan a UTC.
     """
 
     if not isinstance(player_name, str) or not player_name.strip():
         raise ValueError("El nombre del jugador es obligatorio.")
 
-    if not isinstance(status, str) or status not in VALID_STATUSES:
+    if not isinstance(status, str):
+        raise ValueError("El estado de disponibilidad no es válido.")
+
+    normalized_status = status.strip().lower()
+
+    if normalized_status not in VALID_STATUSES:
         raise ValueError("El estado de disponibilidad no es válido.")
 
     if not isinstance(source, str) or not source.strip():
@@ -37,7 +45,7 @@ def register_player_availability(
 
     try:
         parsed_date = datetime.fromisoformat(
-            updated_at.replace("Z", "+00:00")
+            updated_at.strip().replace("Z", "+00:00")
         )
     except ValueError:
         raise ValueError("La fecha debe tener formato ISO 8601.")
@@ -48,14 +56,14 @@ def register_player_availability(
     if not isinstance(confirmed, bool):
         raise ValueError("confirmed debe ser verdadero o falso.")
 
-    if status in {"injured", "suspended"} and not confirmed:
+    if normalized_status in {"injured", "suspended"} and not confirmed:
         raise ValueError(
             "Lesiones y sanciones deben estar confirmadas."
         )
 
     return {
         "player_name": player_name.strip(),
-        "status": status,
+        "status": normalized_status,
         "source": source.strip(),
         "updated_at": parsed_date.astimezone(timezone.utc).isoformat(),
         "confirmed": confirmed,

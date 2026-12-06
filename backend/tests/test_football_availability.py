@@ -117,3 +117,26 @@ def test_confirmed_must_be_boolean():
             "yes",
         )
 
+def test_status_is_normalized():
+    result = register_player_availability(
+        "Jugador de prueba",
+        "INJURED",
+        "Fuente oficial",
+        "2026-12-06T12:00:00Z",
+        True,
+    )
+
+    assert result["status"] == "injured"
+
+
+def test_status_with_spaces_is_normalized():
+    result = register_player_availability(
+        "Jugador de prueba",
+        "  Available  ",
+        "Club oficial",
+        "2026-12-06T12:00:00Z",
+        True,
+    )
+
+    assert result["status"] == "available"
+
