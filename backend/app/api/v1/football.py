@@ -2,17 +2,18 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.schemas.football import FootballAnalysisContext
+from app.services.football_analysis import analyze_football_context
 
 from app.engines.football.expected_goals import (
     calculate_expected_goals,
 )
-
 from app.engines.football.poisson import (
     calculate_match_probabilities,
     calculate_over_under,
     calculate_both_teams_score,
     get_most_likely_scores,
 )
+
 
 router = APIRouter(
     prefix="/football",
@@ -23,13 +24,10 @@ router = APIRouter(
 class FootballPredictionRequest(BaseModel):
     home_attack_avg: float = Field(ge=0, le=10)
     home_defense_avg: float = Field(ge=0, le=10)
-
     away_attack_avg: float = Field(ge=0, le=10)
     away_defense_avg: float = Field(ge=0, le=10)
-
     league_home_avg: float = Field(gt=0, le=10)
     league_away_avg: float = Field(gt=0, le=10)
-
     analysis: FootballAnalysisContext | None = None
 
 
@@ -48,12 +46,9 @@ def predict_football(request: FootballPredictionRequest):
         home_goals = expected_goals["home_expected_goals"]
         away_goals = expected_goals["away_expected_goals"]
 
-        analysis_context = None
-
-        if request.analysis is not None:
-            analysis_context = request.analysis.model_dump(
-                exclude_none=True
-            )
+        analysis_result = analyze_football_context(
+            request.analysis
+        )
 
         return {
             "sport": "football",
@@ -74,11 +69,7 @@ def predict_football(request: FootballPredictionRequest):
                 home_goals,
                 away_goals,
             ),
-            "analysis": {
-                "context_received": analysis_context is not None,
-                "probabilities_adjusted": False,
-                "data": analysis_context,
-            },
+            "analysis": analysis_result,
         }
 
     except (ValueError, ZeroDivisionError) as error:
