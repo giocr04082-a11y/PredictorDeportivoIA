@@ -1,9 +1,12 @@
+from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.football import (
     FootballAnalysisContext,
     HomeAwayStatsContext,
+    PlayerAvailabilityContext,
+    PlayerContext,
     RecentMatchContext,
     TeamContext,
 )
@@ -176,6 +179,118 @@ def _add_home_away_stats(context, team_side, stats):
     )
 
 
+
+
+def _extract_player_injuries(payload):
+    """Identifica lesiones y sanciones explícitas de API-Football."""
+    if not isinstance(payload, dict):
+        return []
+
+    response = payload.get("response")
+    if not isinstance(response, list):
+        return []
+
+    results = []
+
+    for item in response:
+        if not isinstance(item, dict):
+            continue
+
+        player = item.get("player") or {}
+        if not isinstance(player, dict):
+            continue
+
+        name = player.get("name")
+        reason = player.get("reason")
+
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(reason, str) or not reason.strip():
+            continue
+
+        normalized = reason.strip().lower()
+
+        suspension_terms = ("suspend", "banned", "ban")
+        injury_terms = (
+            "injur", "illness", "virus", "fracture",
+            "muscle", "ligament", "strain", "sprain",
+            "broken", "surgery", "concussion",
+        )
+
+        if any(term in normalized for term in suspension_terms):
+            status = "suspended"
+        elif any(term in normalized for term in injury_terms):
+            status = "injured"
+        else:
+            continue
+
+        results.append({
+            "player_name": name.strip(),
+            "status": status,
+            "reason": reason.strip(),
+            "source": "API-Football injuries",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "confirmed": True,
+        })
+
+    return results
+
+
+def _add_player_injuries(context, team_side, injuries):
+    """Agrega bajas sin duplicar jugadores ni sobrescribir datos manuales."""
+    if not injuries:
+        return context
+
+    field = (
+        "home_players" if team_side == "home_team"
+        else "away_players" if team_side == "away_team"
+        else None
+    )
+
+    if field is None:
+        raise ValueError("Equipo no válido para registrar bajas.")
+
+    players = list(getattr(context, field))
+
+    for injury in injuries:
+        name = injury["player_name"]
+        name_key = name.strip().casefold()
+
+        existing_index = next(
+            (
+                index for index, player in enumerate(players)
+                if player.player_name.strip().casefold() == name_key
+            ),
+            None,
+        )
+
+        availability = PlayerAvailabilityContext(
+            status=injury["status"],
+            source=injury["source"],
+            updated_at=injury["updated_at"],
+            confirmed=injury["confirmed"],
+        )
+
+        if existing_index is not None:
+            existing = players[existing_index]
+
+            if existing.availability is not None:
+                continue
+
+            players[existing_index] = existing.model_copy(
+                update={"availability": availability}
+            )
+        else:
+            players.append(
+                PlayerContext(
+                    player_name=name,
+                    availability=availability,
+                )
+            )
+
+    return context.model_copy(update={field: players})
+
+
 @router.post("/predict")
 def predict_football(request: FootballPredictionRequest):
     try:
@@ -261,6 +376,34 @@ def predict_football(request: FootballPredictionRequest):
                     analysis_context = _add_home_away_stats(
                         analysis_context, "away_team", away_stats
                     )
+
+            # Consultar lesiones y sanciones de ambos equipos.
+            get_player_injuries = getattr(
+                data_service, "get_player_injuries", None
+            )
+
+            if callable(get_player_injuries):
+                home_payload = get_player_injuries(
+                    league_id=request.league_id,
+                    season=request.season,
+                    team_id=request.home_team_id,
+                )
+                away_payload = get_player_injuries(
+                    league_id=request.league_id,
+                    season=request.season,
+                    team_id=request.away_team_id,
+                )
+
+                analysis_context = _add_player_injuries(
+                    analysis_context,
+                    "home_team",
+                    _extract_player_injuries(home_payload),
+                )
+                analysis_context = _add_player_injuries(
+                    analysis_context,
+                    "away_team",
+                    _extract_player_injuries(away_payload),
+                )
 
         analysis_result = analyze_football_context(
             analysis_context
