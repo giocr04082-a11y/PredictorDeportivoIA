@@ -182,3 +182,92 @@ def test_get_team_statistics_rejects_invalid_values():
 
     with pytest.raises(ValueError):
         service.get_team_statistics(39, 2024, 33, venue=" ")
+
+
+def test_get_recent_team_form_maps_home_and_away_results():
+    client = FakeClient()
+
+    client.get = lambda endpoint, params=None: {
+        "response": [
+            {
+                "fixture": {"status": {"short": "FT"}},
+                "teams": {
+                    "home": {"id": 33},
+                    "away": {"id": 40},
+                },
+                "goals": {"home": 2, "away": 0},
+            },
+            {
+                "fixture": {"status": {"short": "FT"}},
+                "teams": {
+                    "home": {"id": 40},
+                    "away": {"id": 33},
+                },
+                "goals": {"home": 1, "away": 1},
+            },
+            {
+                "fixture": {"status": {"short": "FT"}},
+                "teams": {
+                    "home": {"id": 33},
+                    "away": {"id": 50},
+                },
+                "goals": {"home": 0, "away": 1},
+            },
+        ]
+    }
+
+    service = FootballDataService(client)
+    result = service.get_recent_team_form(39, 2024, 33)
+
+    assert result == [
+        {"team_goals": 2, "opponent_goals": 0},
+        {"team_goals": 1, "opponent_goals": 1},
+        {"team_goals": 0, "opponent_goals": 1},
+    ]
+
+
+def test_get_recent_team_form_ignores_unfinished_and_missing_scores():
+    client = FakeClient()
+
+    client.get = lambda endpoint, params=None: {
+        "response": [
+            {
+                "fixture": {"status": {"short": "NS"}},
+                "teams": {
+                    "home": {"id": 33},
+                    "away": {"id": 40},
+                },
+                "goals": {"home": None, "away": None},
+            },
+            {
+                "fixture": {"status": {"short": "FT"}},
+                "teams": {
+                    "home": {"id": 33},
+                    "away": {"id": 40},
+                },
+                "goals": {"home": None, "away": 1},
+            },
+            {
+                "fixture": {"status": {"short": "FT"}},
+                "teams": {
+                    "home": {"id": 33},
+                    "away": {"id": 40},
+                },
+                "goals": {"home": 2, "away": 1},
+            },
+        ]
+    }
+
+    service = FootballDataService(client)
+    result = service.get_recent_team_form(39, 2024, 33)
+
+    assert result == [
+        {"team_goals": 2, "opponent_goals": 1},
+    ]
+
+
+def test_get_recent_team_form_rejects_invalid_team_id():
+    service = FootballDataService(FakeClient())
+
+    with pytest.raises(ValueError):
+        service.get_recent_team_form(39, 2024, 0)
