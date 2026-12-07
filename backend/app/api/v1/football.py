@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.football import (
     FootballAnalysisContext,
+    HomeAwayStatsContext,
     RecentMatchContext,
     TeamContext,
 )
@@ -92,6 +93,89 @@ def _add_recent_form(context, team_side, matches):
     )
 
 
+
+
+def _extract_venue_stats(payload, venue):
+    """Extrae estadísticas locales o visitantes de API-Football."""
+    if venue not in {"home", "away"} or not isinstance(payload, dict):
+        return None
+
+    response = payload.get("response")
+    if isinstance(response, list):
+        response = response[0] if response else None
+
+    if not isinstance(response, dict):
+        return None
+
+    fixtures = response.get("fixtures") or {}
+    goals = response.get("goals") or {}
+
+    played = fixtures.get("played") or {}
+    wins = fixtures.get("wins") or {}
+    draws = fixtures.get("draws") or {}
+    losses = fixtures.get("loses") or {}
+
+    goals_for = goals.get("for") or {}
+    goals_against = goals.get("against") or {}
+
+    scored = (goals_for.get("total") or {}).get(venue)
+    conceded = (goals_against.get("total") or {}).get(venue)
+    clean_sheets = (response.get("clean_sheet") or {}).get(venue)
+
+    values = {
+        "matches_played": played.get(venue),
+        "wins": wins.get(venue),
+        "draws": draws.get(venue),
+        "losses": losses.get(venue),
+        "goals_scored": scored,
+        "goals_conceded": conceded,
+        "clean_sheets": clean_sheets,
+    }
+
+    for value in values.values():
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < 0
+        ):
+            return None
+
+    if values["matches_played"] <= 0:
+        return None
+
+    if (
+        values["wins"] + values["draws"] + values["losses"]
+        != values["matches_played"]
+    ):
+        return None
+
+    if values["clean_sheets"] > values["matches_played"]:
+        return None
+
+    return {"venue": venue, **values}
+
+
+def _add_home_away_stats(context, team_side, stats):
+    if stats is None:
+        return context
+
+    team = getattr(context, team_side)
+    if team is None:
+        team = TeamContext()
+
+    # Los datos manuales tienen prioridad.
+    if team.home_away_stats is not None:
+        return context
+
+    updated_team = team.model_copy(
+        update={"home_away_stats": HomeAwayStatsContext(**stats)}
+    )
+
+    return context.model_copy(
+        update={team_side: updated_team}
+    )
+
+
 @router.post("/predict")
 def predict_football(request: FootballPredictionRequest):
     try:
@@ -142,6 +226,41 @@ def predict_football(request: FootballPredictionRequest):
                 "away_team",
                 away_recent_matches,
             )
+
+            # API-Football devuelve estadísticas de local y visitante
+            # dentro de la respuesta general de cada equipo.
+            get_team_statistics = getattr(
+                data_service, "get_team_statistics", None
+            )
+
+            if callable(get_team_statistics):
+                home_team = analysis_context.home_team
+                if home_team is None or home_team.home_away_stats is None:
+                    home_payload = get_team_statistics(
+                        league_id=request.league_id,
+                        season=request.season,
+                        team_id=request.home_team_id,
+                    )
+                    home_stats = _extract_venue_stats(
+                        home_payload, "home"
+                    )
+                    analysis_context = _add_home_away_stats(
+                        analysis_context, "home_team", home_stats
+                    )
+
+                away_team = analysis_context.away_team
+                if away_team is None or away_team.home_away_stats is None:
+                    away_payload = get_team_statistics(
+                        league_id=request.league_id,
+                        season=request.season,
+                        team_id=request.away_team_id,
+                    )
+                    away_stats = _extract_venue_stats(
+                        away_payload, "away"
+                    )
+                    analysis_context = _add_home_away_stats(
+                        analysis_context, "away_team", away_stats
+                    )
 
         analysis_result = analyze_football_context(
             analysis_context

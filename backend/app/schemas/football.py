@@ -59,6 +59,34 @@ class RecentMatchContext(BaseModel):
     opponent_goals: StrictInt = Field(ge=0)
 
 
+class HomeAwayStatsContext(BaseModel):
+    venue: str
+    matches_played: StrictInt = Field(gt=0)
+    wins: StrictInt = Field(ge=0)
+    draws: StrictInt = Field(ge=0)
+    losses: StrictInt = Field(ge=0)
+    goals_scored: StrictInt = Field(ge=0)
+    goals_conceded: StrictInt = Field(ge=0)
+    clean_sheets: StrictInt = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_venue_stats(self):
+        if self.venue not in {"home", "away"}:
+            raise ValueError("La condición debe ser home o away.")
+
+        if self.wins + self.draws + self.losses != self.matches_played:
+            raise ValueError(
+                "Victorias, empates y derrotas deben sumar los partidos."
+            )
+
+        if self.clean_sheets > self.matches_played:
+            raise ValueError(
+                "Las porterías a cero no pueden superar los partidos."
+            )
+
+        return self
+
+
 class TeamContext(BaseModel):
     matches_played: Optional[int] = Field(default=None, ge=0)
     wins: Optional[int] = Field(default=None, ge=0)
@@ -69,6 +97,7 @@ class TeamContext(BaseModel):
     clean_sheets: Optional[int] = Field(default=None, ge=0)
 
     recent_matches: Optional[list[RecentMatchContext]] = None
+    home_away_stats: Optional[HomeAwayStatsContext] = None
 
     @model_validator(mode="after")
     def validate_team_stats(self):

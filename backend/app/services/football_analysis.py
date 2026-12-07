@@ -10,6 +10,9 @@ from app.engines.football.player_analysis.availability import (
 from app.engines.football.player_analysis.prime import (
     calculate_player_prime,
 )
+from app.engines.football.statistics.home_away import (
+    calculate_home_away_stats,
+)
 from app.engines.football.statistics.recent_form import (
     calculate_recent_form,
 )
@@ -32,10 +35,13 @@ def _analyze_team(team):
 
     if team.recent_matches is not None:
         recent_form = calculate_recent_form(
-            [
-                match.model_dump()
-                for match in team.recent_matches
-            ]
+            [match.model_dump() for match in team.recent_matches]
+        )
+
+    home_away_stats = None
+    if team.home_away_stats is not None:
+        home_away_stats = calculate_home_away_stats(
+            **team.home_away_stats.model_dump()
         )
 
     fields = (
@@ -48,17 +54,22 @@ def _analyze_team(team):
         "clean_sheets",
     )
 
+    result = {
+        "recent_form": recent_form,
+        "home_away_stats": home_away_stats,
+    }
+
     if not all(
         getattr(team, field) is not None
         for field in fields
     ):
-        return {
+        result.update({
             "data_available": False,
             "reason": "Incomplete team statistics",
-            "recent_form": recent_form,
-        }
+        })
+        return result
 
-    return {
+    result.update({
         "data_available": True,
         "statistics": calculate_team_stats(
             **{
@@ -66,8 +77,8 @@ def _analyze_team(team):
                 for field in fields
             }
         ),
-        "recent_form": recent_form,
-    }
+    })
+    return result
 
 
 def _analyze_player(player):
