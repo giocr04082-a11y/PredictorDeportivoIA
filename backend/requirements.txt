@@ -3,3 +3,4 @@ uvicorn
 pytest
 httpx
 httpx2
+python-dotenv

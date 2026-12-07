@@ -1,9 +1,7 @@
-
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field, model_validator
-
+from pydantic import BaseModel, Field, model_validator, StrictBool
 
 class DataEvidence(BaseModel):
     source: Optional[str] = None
@@ -11,6 +9,40 @@ class DataEvidence(BaseModel):
     confirmed: Optional[bool] = None
 
 
+class PlayerAvailabilityContext(BaseModel):
+    status: str
+    source: str = Field(min_length=1)
+    updated_at: datetime
+    confirmed: StrictBool
+
+    @model_validator(mode="after")
+    def validate_availability(self):
+        self.status = self.status.strip().lower()
+
+        valid_statuses = {
+            "available",
+            "probable",
+            "doubtful",
+            "injured",
+            "suspended",
+        }
+
+        if self.status not in valid_statuses:
+            raise ValueError("Estado de disponibilidad no válido.")
+
+        if not self.source.strip():
+            raise ValueError("La fuente es obligatoria.")
+
+        if (
+            self.updated_at.tzinfo is None
+            or self.updated_at.utcoffset() is None
+        ):
+            raise ValueError("La fecha debe incluir zona horaria.")
+
+        if self.status in {"injured", "suspended"} and not self.confirmed:
+            raise ValueError("Lesiones y sanciones deben estar confirmadas.")
+
+        return self
 class TeamContext(BaseModel):
     matches_played: Optional[int] = Field(default=None, ge=0)
     wins: Optional[int] = Field(default=None, ge=0)
@@ -52,7 +84,7 @@ class PlayerContext(BaseModel):
 
     fitness: Optional[dict] = None
     fatigue: Optional[dict] = None
-    availability: Optional[dict] = None
+    availability: Optional[PlayerAvailabilityContext] = None
     prime: Optional[dict] = None
     evidence: Optional[DataEvidence] = None
 

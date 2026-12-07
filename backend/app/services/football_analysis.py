@@ -99,26 +99,25 @@ def _analyze_player(player):
                 "reason": "Incomplete fatigue data",
             }
 
+    
     if player.availability:
-        required = (
-            "status",
-            "source",
-            "updated_at",
-            "confirmed",
+        availability_data = (
+            player.availability.model_dump()
+            if hasattr(player.availability, "model_dump")
+            else player.availability
         )
-        if all(key in player.availability for key in required):
-            result["availability"] = register_player_availability(
-                player_name=player.player_name,
-                **{
-                    key: player.availability[key]
-                    for key in required
-                }
-            )
-        else:
-            result["availability"] = {
-                "data_available": False,
-                "reason": "Incomplete availability data",
-            }
+
+        updated_at = availability_data["updated_at"]
+        if hasattr(updated_at, "isoformat"):
+            updated_at = updated_at.isoformat()
+
+        result["availability"] = register_player_availability(
+            player_name=player.player_name,
+            status=availability_data["status"],
+            source=availability_data["source"],
+            updated_at=updated_at,
+            confirmed=availability_data["confirmed"],
+        )
 
     if player.prime:
         required = (
