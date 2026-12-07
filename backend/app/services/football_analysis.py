@@ -10,6 +10,9 @@ from app.engines.football.player_analysis.availability import (
 from app.engines.football.player_analysis.prime import (
     calculate_player_prime,
 )
+from app.engines.football.statistics.recent_form import (
+    calculate_recent_form,
+)
 from app.engines.football.statistics.team_stats import (
     calculate_team_stats,
 )
@@ -22,6 +25,19 @@ def _analyze_team(team):
     if team is None:
         return None
 
+    recent_form = {
+        "data_available": False,
+        "reason": "No recent matches available",
+    }
+
+    if team.recent_matches is not None:
+        recent_form = calculate_recent_form(
+            [
+                match.model_dump()
+                for match in team.recent_matches
+            ]
+        )
+
     fields = (
         "matches_played",
         "wins",
@@ -32,10 +48,14 @@ def _analyze_team(team):
         "clean_sheets",
     )
 
-    if not all(getattr(team, field) is not None for field in fields):
+    if not all(
+        getattr(team, field) is not None
+        for field in fields
+    ):
         return {
             "data_available": False,
             "reason": "Incomplete team statistics",
+            "recent_form": recent_form,
         }
 
     return {
@@ -46,6 +66,7 @@ def _analyze_team(team):
                 for field in fields
             }
         ),
+        "recent_form": recent_form,
     }
 
 
@@ -67,6 +88,7 @@ def _analyze_player(player):
             "decelerations",
             "top_speed_kmh",
         )
+
         if all(key in player.fitness for key in required):
             result["fitness"] = calculate_player_fitness(
                 **{
@@ -86,6 +108,7 @@ def _analyze_player(player):
             "matches_last_7_days",
             "rest_days",
         )
+
         if all(key in player.fatigue for key in required):
             result["fatigue"] = calculate_player_fatigue(
                 **{
@@ -99,7 +122,6 @@ def _analyze_player(player):
                 "reason": "Incomplete fatigue data",
             }
 
-    
     if player.availability:
         availability_data = (
             player.availability.model_dump()
@@ -108,6 +130,7 @@ def _analyze_player(player):
         )
 
         updated_at = availability_data["updated_at"]
+
         if hasattr(updated_at, "isoformat"):
             updated_at = updated_at.isoformat()
 
@@ -125,6 +148,7 @@ def _analyze_player(player):
             "historical_peak_performance",
             "matches_sample",
         )
+
         if all(key in player.prime for key in required):
             result["prime"] = calculate_player_prime(
                 **{

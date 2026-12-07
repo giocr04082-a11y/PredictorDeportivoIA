@@ -1,7 +1,14 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field, model_validator, StrictBool
+from pydantic import (
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
+
 
 class DataEvidence(BaseModel):
     source: Optional[str] = None
@@ -40,9 +47,18 @@ class PlayerAvailabilityContext(BaseModel):
             raise ValueError("La fecha debe incluir zona horaria.")
 
         if self.status in {"injured", "suspended"} and not self.confirmed:
-            raise ValueError("Lesiones y sanciones deben estar confirmadas.")
+            raise ValueError(
+                "Lesiones y sanciones deben estar confirmadas."
+            )
 
         return self
+
+
+class RecentMatchContext(BaseModel):
+    team_goals: StrictInt = Field(ge=0)
+    opponent_goals: StrictInt = Field(ge=0)
+
+
 class TeamContext(BaseModel):
     matches_played: Optional[int] = Field(default=None, ge=0)
     wins: Optional[int] = Field(default=None, ge=0)
@@ -51,6 +67,8 @@ class TeamContext(BaseModel):
     goals_scored: Optional[int] = Field(default=None, ge=0)
     goals_conceded: Optional[int] = Field(default=None, ge=0)
     clean_sheets: Optional[int] = Field(default=None, ge=0)
+
+    recent_matches: Optional[list[RecentMatchContext]] = None
 
     @model_validator(mode="after")
     def validate_team_stats(self):
@@ -77,11 +95,9 @@ class TeamContext(BaseModel):
 
 class PlayerContext(BaseModel):
     player_name: str = Field(min_length=1)
-
     minutes_played: Optional[int] = Field(default=None, ge=0)
     goals: Optional[int] = Field(default=None, ge=0)
     assists: Optional[int] = Field(default=None, ge=0)
-
     fitness: Optional[dict] = None
     fatigue: Optional[dict] = None
     availability: Optional[PlayerAvailabilityContext] = None
@@ -125,9 +141,7 @@ class TacticalContext(BaseModel):
 class FootballAnalysisContext(BaseModel):
     home_team: Optional[TeamContext] = None
     away_team: Optional[TeamContext] = None
-
     home_players: list[PlayerContext] = Field(default_factory=list)
     away_players: list[PlayerContext] = Field(default_factory=list)
-
     home_tactics: Optional[TacticalContext] = None
     away_tactics: Optional[TacticalContext] = None
