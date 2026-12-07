@@ -1,0 +1,55 @@
+name: Construir APK Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar proyecto
+        uses: actions/checkout@v4
+
+      - name: Instalar Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Crear estructura Android
+        run: |
+          flutter create --platforms=android --project-name=predictor_deportivo_ia --org=com.predictordeportivoia /tmp/predictor_app
+          cp "$GITHUB_WORKSPACE/frontend/pubspec.yaml" /tmp/predictor_app/pubspec.yaml
+          rm -rf /tmp/predictor_app/lib
+          cp -R "$GITHUB_WORKSPACE/frontend/lib" /tmp/predictor_app/lib
+
+      - name: Configurar conexión con el backend
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("/tmp/predictor_app/android/app/src/main/AndroidManifest.xml")
+          content = path.read_text()
+          content = content.replace(
+              "<application",
+              '<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"',
+              1
+          )
+          path.write_text(content)
+          PY
+
+      - name: Descargar dependencias
+        working-directory: /tmp/predictor_app
+        run: flutter pub get
+
+      - name: Construir APK
+        working-directory: /tmp/predictor_app
+        run: flutter build apk --release
+
+      - name: Guardar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Predictor-Deportivo-IA-APK
+          path: /tmp/predictor_app/build/app/outputs/flutter-apk/app-release.apk
