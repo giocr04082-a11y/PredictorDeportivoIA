@@ -87,3 +87,32 @@ class FootballDataService:
             params["team"] = team_id
 
         return self.client.get("injuries", params)
+    def get_team_statistics(
+        self,
+        league_id: int,
+        season: int,
+        team_id: int,
+        venue: str | None = None,
+    ):
+        if league_id <= 0:
+            raise ValueError("El ID de la liga debe ser positivo.")
+
+        if season < 2000:
+            raise ValueError("La temporada no es válida.")
+
+        if team_id <= 0:
+            raise ValueError("El ID del equipo debe ser positivo.")
+
+        if venue is not None and not venue.strip():
+            raise ValueError("El estadio no puede estar vacío.")
+
+        params = {
+            "league": league_id,
+            "season": season,
+            "team": team_id,
+        }
+
+        if venue is not None:
+            params["venue"] = venue
+
+        return self.client.get("teams/statistics", params)

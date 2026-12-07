@@ -145,3 +145,40 @@ def test_get_player_injuries_rejects_invalid_values():
 
     with pytest.raises(ValueError):
         service.get_player_injuries(262, 2024, team_id=0)
+def test_get_team_statistics():
+    client = FakeClient()
+    service = FootballDataService(client)
+
+    service.get_team_statistics(39, 2024, 33)
+
+    assert client.endpoint == "teams/statistics"
+    assert client.params == {
+        "league": 39,
+        "season": 2024,
+        "team": 33,
+    }
+
+
+def test_get_team_statistics_with_venue():
+    client = FakeClient()
+    service = FootballDataService(client)
+
+    service.get_team_statistics(39, 2024, 33, venue="home")
+
+    assert client.params["venue"] == "home"
+
+
+def test_get_team_statistics_rejects_invalid_values():
+    service = FootballDataService(FakeClient())
+
+    with pytest.raises(ValueError):
+        service.get_team_statistics(0, 2024, 33)
+
+    with pytest.raises(ValueError):
+        service.get_team_statistics(39, 1999, 33)
+
+    with pytest.raises(ValueError):
+        service.get_team_statistics(39, 2024, 0)
+
+    with pytest.raises(ValueError):
+        service.get_team_statistics(39, 2024, 33, venue=" ")
