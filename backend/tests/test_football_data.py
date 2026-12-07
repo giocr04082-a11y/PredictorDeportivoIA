@@ -1,0 +1,147 @@
+import pytest
+
+from app.services.football_data import FootballDataService
+
+
+class FakeClient:
+    def __init__(self):
+        self.endpoint = None
+        self.params = None
+
+    def get(self, endpoint, params=None):
+        self.endpoint = endpoint
+        self.params = params
+        return {"response": []}
+
+
+def test_get_fixtures():
+    client = FakeClient()
+    service = FootballDataService(client)
+
+    result = service.get_fixtures(262, 2024)
+
+    assert result == {"response": []}
+    assert client.endpoint == "fixtures"
+    assert client.params == {
+        "league": 262,
+        "season": 2024,
+    }
+def test_get_fixtures_with_filters():
+    client = FakeClient()
+    service = FootballDataService(client)
+
+    service.get_fixtures(
+        league_id=39,
+        season=2024,
+        date="2024-05-19",
+        team_id=33,
+        last=5,
+    )
+
+    assert client.params == {
+        "league": 39,
+        "season": 2024,
+        "date": "2024-05-19",
+        "team": 33,
+        "last": 5,
+    }
+
+
+def test_get_fixture_statistics():
+    client = FakeClient()
+    service = FootballDataService(client)
+
+    service.get_fixture_statistics(123)
+
+    assert client.endpoint == "fixtures/statistics"
+    assert client.params == {"fixture": 123}
+
+
+def test_get_fixture_lineups():
+    client = FakeClient()
+    service = FootballDataService(client)
+
+    service.get_fixture_lineups(123)
+
+    assert client.endpoint == "fixtures/lineups"
+    assert client.params == {"fixture": 123}
+
+
+def test_get_fixture_players():
+    client = FakeClient()
+    service = FootballDataService(client)
+
+    service.get_fixture_players(123)
+
+    assert client.endpoint == "fixtures/players"
+    assert client.params == {"fixture": 123}
+def test_get_player_injuries():
+    client = FakeClient()
+    service = FootballDataService(client)
+
+    service.get_player_injuries(262, 2024, team_id=2291)
+
+    assert client.endpoint == "injuries"
+    assert client.params == {
+        "league": 262,
+        "season": 2024,
+        "team": 2291,
+    }
+
+
+@pytest.mark.parametrize(
+    "league_id, season",
+    [
+        (0, 2024),
+        (-1, 2024),
+        (262, 1999),
+    ],
+)
+def test_get_fixtures_rejects_invalid_values(league_id, season):
+    service = FootballDataService(FakeClient())
+
+    with pytest.raises(ValueError):
+        service.get_fixtures(league_id, season)
+
+
+@pytest.mark.parametrize(
+    "fixture_id",
+    [0, -1],
+)
+def test_fixture_methods_reject_invalid_ids(fixture_id):
+    service = FootballDataService(FakeClient())
+
+    with pytest.raises(ValueError):
+        service.get_fixture_statistics(fixture_id)
+@pytest.mark.parametrize(
+    "team_id, last",
+    [
+        (0, 5),
+        (-1, 5),
+        (33, 0),
+        (33, -1),
+    ],
+)
+def test_get_fixtures_rejects_invalid_filters(team_id, last):
+    service = FootballDataService(FakeClient())
+
+    with pytest.raises(ValueError):
+        service.get_fixtures(
+            league_id=39,
+            season=2024,
+            team_id=team_id,
+            last=last,
+        )
+
+
+def test_get_player_injuries_rejects_invalid_values():
+    service = FootballDataService(FakeClient())
+
+    with pytest.raises(ValueError):
+        service.get_player_injuries(0, 2024)
+
+    with pytest.raises(ValueError):
+        service.get_player_injuries(262, 1999)
+
+    with pytest.raises(ValueError):
+        service.get_player_injuries(262, 2024, team_id=0)
