@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import (
     BaseModel,
@@ -142,6 +142,7 @@ class TeamContext(BaseModel):
 class PlayerContext(BaseModel):
     player_name: str = Field(min_length=1)
     player_id: Optional[int] = Field(default=None, gt=0, strict=True)
+    lineup_role: Optional[Literal["starter", "substitute"]] = None
     expected_minutes: Optional[int] = Field(default=None, ge=1, le=130, strict=True)
     minutes_played: Optional[int] = Field(default=None, ge=0)
     goals: Optional[int] = Field(default=None, ge=0)

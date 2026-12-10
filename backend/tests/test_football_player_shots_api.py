@@ -6,7 +6,7 @@ from app.api.v1.football import _build_player_shots_markets
 def make_player(
     player_id=500,
     expected_minutes=90,
-    availability=None,
+    availability=SimpleNamespace(status="available", confirmed=True),
 ):
     return SimpleNamespace(
         player_id=player_id,
@@ -161,6 +161,46 @@ def test_unavailable_player_does_not_receive_shot_probabilities(monkeypatch):
     )
 
     assert result["home"][0]["status"] == "player_unavailable"
+    assert result["home"][0]["markets"] is None
+
+
+def test_unknown_availability_does_not_generate_probabilities(monkeypatch):
+    def unexpected_call(**kwargs):
+        raise AssertionError("No debe consultar historial sin disponibilidad.")
+
+    monkeypatch.setattr(
+        "app.api.v1.football.collect_player_match_history",
+        unexpected_call,
+    )
+
+    result = _build_player_shots_markets(
+        object(),
+        make_context(make_player(availability=None)),
+        make_request(),
+    )
+
+    assert result["home"][0]["status"] == "availability_unknown"
+    assert result["home"][0]["markets"] is None
+
+
+def test_probable_player_does_not_generate_unconditional_probabilities(monkeypatch):
+    def unexpected_call(**kwargs):
+        raise AssertionError("No debe consultar historial de disponibilidad incierta.")
+
+    monkeypatch.setattr(
+        "app.api.v1.football.collect_player_match_history",
+        unexpected_call,
+    )
+
+    availability = SimpleNamespace(status="probable", confirmed=False)
+
+    result = _build_player_shots_markets(
+        object(),
+        make_context(make_player(availability=availability)),
+        make_request(),
+    )
+
+    assert result["home"][0]["status"] == "availability_uncertain"
     assert result["home"][0]["markets"] is None
 
 

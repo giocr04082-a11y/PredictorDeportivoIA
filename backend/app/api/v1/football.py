@@ -242,8 +242,16 @@ def _extract_player_injuries(payload, default_team_id=None):
             continue
 
         name = player.get("name")
+        player_id = player.get("id")
         player_type = player.get("type")
         reason = player.get("reason")
+
+        if (
+            isinstance(player_id, bool)
+            or not isinstance(player_id, int)
+            or player_id <= 0
+        ):
+            player_id = None
 
         if not isinstance(name, str) or not name.strip():
             continue
@@ -281,6 +289,7 @@ def _extract_player_injuries(payload, default_team_id=None):
 
         results.append({
             "team_id": team_id,
+            "player_id": player_id,
             "player_name": name.strip(),
             "status": status,
             "reason": reason.strip() if isinstance(reason, str) and reason.strip() else None,
@@ -294,10 +303,6 @@ def _extract_player_injuries(payload, default_team_id=None):
 
 
 def _add_player_injuries(context, team_side, injuries):
-    """Agrega bajas sin duplicar jugadores ni sobrescribir datos manuales."""
-    if not injuries:
-        return context
-
     field = (
         "home_players" if team_side == "home_team"
         else "away_players" if team_side == "away_team"
@@ -313,13 +318,42 @@ def _add_player_injuries(context, team_side, injuries):
         name = injury["player_name"]
         name_key = name.strip().casefold()
 
-        existing_index = next(
-            (
-                index for index, player in enumerate(players)
+        injury_player_id = injury.get("player_id")
+        if (
+            isinstance(injury_player_id, bool)
+            or not isinstance(injury_player_id, int)
+            or injury_player_id <= 0
+        ):
+            injury_player_id = None
+
+        existing_index = None
+
+        if injury_player_id is not None:
+            id_matches = [
+                index
+                for index, player in enumerate(players)
+                if player.player_id == injury_player_id
+            ]
+
+            if len(id_matches) > 1:
+                continue
+
+            if len(id_matches) == 1:
+                existing_index = id_matches[0]
+            else:
+                name_matches = []
+        else:
+            name_matches = [
+                index
+                for index, player in enumerate(players)
                 if player.player_name.strip().casefold() == name_key
-            ),
-            None,
-        )
+            ]
+
+            if len(name_matches) > 1:
+                continue
+
+            if len(name_matches) == 1:
+                existing_index = name_matches[0]
 
         availability = PlayerAvailabilityContext(
             status=injury["status"],
@@ -333,16 +367,26 @@ def _add_player_injuries(context, team_side, injuries):
         if existing_index is not None:
             existing = players[existing_index]
 
-            if existing.availability is not None:
+            if (
+                existing.availability is not None
+                and existing.availability.source != "fixture_lineup"
+            ):
                 continue
 
-            players[existing_index] = existing.model_copy(
-                update={"availability": availability}
-            )
+            updates = {"availability": availability}
+
+            if (
+                existing.player_id is None
+                and injury_player_id is not None
+            ):
+                updates["player_id"] = injury_player_id
+
+            players[existing_index] = existing.model_copy(update=updates)
         else:
             players.append(
                 PlayerContext(
                     player_name=name,
+                    player_id=injury_player_id,
                     availability=availability,
                 )
             )
@@ -386,9 +430,10 @@ def _build_player_shots_markets(data_service, context, request):
                 if player_id is None:
                     continue
 
-                if availability_status in {
-                    "injured", "suspended", "unavailable", "doubtful"
-                }:
+                if (
+                    availability_status != "available"
+                    or not getattr(availability, "confirmed", False)
+                ):
                     continue
 
                 if player_id not in seen_ids:
@@ -442,11 +487,35 @@ def _build_player_shots_markets(data_service, context, request):
                 })
                 continue
 
-            if availability_status == "doubtful":
+            if availability_status is None:
+                result[side].append({
+                    **base,
+                    "status": "availability_unknown",
+                    "reason": "No hay información verificable de disponibilidad.",
+                    "markets": None,
+                })
+                continue
+
+            if (
+                availability_status in {"probable", "doubtful"}
+                or (
+                    availability_status == "available"
+                    and not getattr(availability, "confirmed", False)
+                )
+            ):
                 result[side].append({
                     **base,
                     "status": "availability_uncertain",
                     "reason": "La disponibilidad no está confirmada.",
+                    "markets": None,
+                })
+                continue
+
+            if availability_status != "available":
+                result[side].append({
+                    **base,
+                    "status": "availability_unknown",
+                    "reason": "El estado de disponibilidad no es verificable.",
                     "markets": None,
                 })
                 continue
@@ -606,7 +675,10 @@ def _add_fixture_lineup_players(
             continue
 
         players = getattr(context, field)
-        for group in ("startXI", "substitutes"):
+        for group, lineup_role in (
+            ("startXI", "starter"),
+            ("substitutes", "substitute"),
+        ):
             entries = rows[0].get(group, [])
             if not isinstance(entries, list):
                 continue
@@ -639,14 +711,26 @@ def _add_fixture_lineup_players(
                          == name.strip().casefold()),
                         None,
                     )
+                lineup_availability = PlayerAvailabilityContext(
+                    status="available",
+                    source="fixture_lineup",
+                    updated_at=datetime.now(timezone.utc),
+                    confirmed=True,
+                )
+
                 if existing is not None:
                     if existing.player_id is None:
                         existing.player_id = player_id
+                    existing.lineup_role = lineup_role
+                    if existing.availability is None:
+                        existing.availability = lineup_availability
                 else:
                     players.append(
                         PlayerContext(
                             player_id=player_id,
                             player_name=name.strip(),
+                            lineup_role=lineup_role,
+                            availability=lineup_availability,
                         )
                     )
     return context
