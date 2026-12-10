@@ -262,3 +262,242 @@ def test_football_prediction_rejects_incomplete_api_identifiers():
     )
 
     assert response.status_code == 422
+
+def test_endpoint_applies_recent_form_adjustments_to_all_markets():
+    from app.engines.football.poisson import (
+        calculate_match_probabilities,
+        calculate_over_under,
+        calculate_both_teams_score,
+        get_most_likely_scores,
+    )
+
+    payload = {
+        "home_attack_avg": 1.5,
+        "home_defense_avg": 1.0,
+        "away_attack_avg": 1.2,
+        "away_defense_avg": 1.1,
+        "league_home_avg": 1.4,
+        "league_away_avg": 1.1,
+        "analysis": {
+            "home_team": {
+                "recent_matches": [
+                    {"team_goals": 3, "opponent_goals": 0},
+                    {"team_goals": 3, "opponent_goals": 0},
+                    {"team_goals": 3, "opponent_goals": 0},
+                ],
+            },
+            "away_team": {
+                "recent_matches": [
+                    {"team_goals": 3, "opponent_goals": 0},
+                    {"team_goals": 3, "opponent_goals": 0},
+                    {"team_goals": 3, "opponent_goals": 0},
+                ],
+            },
+        },
+    }
+
+    response = client.post("/api/v1/football/predict", json=payload)
+
+    assert response.status_code == 200
+    data = response.json()
+    expected = data["expected_goals"]
+    home_goals = expected["home_expected_goals"]
+    away_goals = expected["away_expected_goals"]
+    details = data["analysis"]["probability_adjustments"]
+
+    assert data["analysis"]["probabilities_adjusted"] is True
+    assert details["applied"] is True
+    assert 0.90 <= details["home_factor"] <= 1.10
+    assert 0.90 <= details["away_factor"] <= 1.10
+
+    assert data["match_probabilities"] == calculate_match_probabilities(
+        home_goals, away_goals
+    )
+    assert data["over_under"] == calculate_over_under(home_goals, away_goals)
+    assert data["both_teams_score"] == calculate_both_teams_score(
+        home_goals, away_goals
+    )
+    assert data["most_likely_scores"] == get_most_likely_scores(
+        home_goals, away_goals
+    )
+
+
+
+def test_api_recent_form_with_three_matches_adjusts_probabilities(monkeypatch):
+    from app.engines.football.poisson import (
+        calculate_match_probabilities,
+        calculate_over_under,
+        calculate_both_teams_score,
+        get_most_likely_scores,
+    )
+
+    class FakeFootballDataService:
+        def get_recent_team_form(self, league_id, season, team_id, last):
+            assert league_id == 262
+            assert season == 2024
+            assert last == 5
+            if team_id in (100, 200):
+                return [
+                    {"team_goals": 3, "opponent_goals": 0},
+                    {"team_goals": 3, "opponent_goals": 0},
+                    {"team_goals": 3, "opponent_goals": 0},
+                ]
+            raise AssertionError("ID de equipo inesperado")
+
+    monkeypatch.setattr(
+        "app.api.v1.football.FootballDataService",
+        FakeFootballDataService,
+    )
+
+    response = client.post(
+        "/api/v1/football/predict",
+        json={
+            "home_attack_avg": 1.5,
+            "home_defense_avg": 1.0,
+            "away_attack_avg": 1.2,
+            "away_defense_avg": 1.1,
+            "league_home_avg": 1.4,
+            "league_away_avg": 1.1,
+            "league_id": 262,
+            "season": 2024,
+            "home_team_id": 100,
+            "away_team_id": 200,
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    details = data["analysis"]["probability_adjustments"]
+    expected = data["expected_goals"]
+    home_goals = expected["home_expected_goals"]
+    away_goals = expected["away_expected_goals"]
+
+    assert data["analysis"]["home_team"]["recent_form"]["matches_played"] == 3
+    assert data["analysis"]["away_team"]["recent_form"]["matches_played"] == 3
+    assert data["analysis"]["probabilities_adjusted"] is True
+    assert details["applied"] is True
+    assert 0.90 <= details["home_factor"] <= 1.10
+    assert 0.90 <= details["away_factor"] <= 1.10
+
+    assert data["match_probabilities"] == calculate_match_probabilities(
+        home_goals, away_goals
+    )
+    assert data["over_under"] == calculate_over_under(home_goals, away_goals)
+    assert data["both_teams_score"] == calculate_both_teams_score(
+        home_goals, away_goals
+    )
+    assert data["most_likely_scores"] == get_most_likely_scores(
+        home_goals, away_goals
+    )
+
+
+def test_api_home_away_stats_adjust_all_markets(monkeypatch):
+    from app.engines.football.poisson import (
+        calculate_match_probabilities, calculate_over_under,
+        calculate_both_teams_score, get_most_likely_scores,
+    )
+
+    def payload(venue, played, wins, draws, losses, scored, conceded, clean):
+        return {"response": [{
+            "fixtures": {
+                "played": {venue: played}, "wins": {venue: wins},
+                "draws": {venue: draws}, "loses": {venue: losses},
+            },
+            "goals": {
+                "for": {"total": {venue: scored}},
+                "against": {"total": {venue: conceded}},
+            },
+            "clean_sheet": {venue: clean},
+        }]}
+
+    home_data = payload("home", 10, 7, 2, 1, 20, 8, 4)
+    away_data = payload("away", 9, 3, 3, 3, 12, 11, 2)
+
+    class FakeFootballDataService:
+        def get_recent_team_form(self, league_id, season, team_id, last):
+            return []
+
+        def get_team_statistics(self, league_id, season, team_id):
+            return {100: home_data, 200: away_data}[team_id]
+
+    monkeypatch.setattr(
+        "app.api.v1.football.FootballDataService", FakeFootballDataService
+    )
+    response = client.post("/api/v1/football/predict", json={
+        "home_attack_avg": 1.5, "home_defense_avg": 1.0,
+        "away_attack_avg": 1.2, "away_defense_avg": 1.1,
+        "league_home_avg": 1.4, "league_away_avg": 1.1,
+        "league_id": 262, "season": 2024,
+        "home_team_id": 100, "away_team_id": 200,
+    })
+
+    assert response.status_code == 200
+    data = response.json()
+    analysis = data["analysis"]
+    details = analysis["probability_adjustments"]
+    home = analysis["home_team"]["home_away_stats"]
+    away = analysis["away_team"]["home_away_stats"]
+
+    assert home["venue"] == "home"
+    assert home["matches_played"] == 10
+    assert home["goals_scored_per_match"] == 2.0
+    assert away["venue"] == "away"
+    assert away["matches_played"] == 9
+    assert away["goals_scored_per_match"] == 12 / 9
+    assert analysis["probabilities_adjusted"] is True
+    assert details["applied"] is True
+    assert details["minimum_venue_matches"] == 5
+    assert details["home_evidence_count"] == 2
+    assert details["away_evidence_count"] == 2
+    assert 0.90 <= details["home_factor"] <= 1.10
+    assert 0.90 <= details["away_factor"] <= 1.10
+
+    home_goals = data["expected_goals"]["home_expected_goals"]
+    away_goals = data["expected_goals"]["away_expected_goals"]
+    assert data["match_probabilities"] == calculate_match_probabilities(
+        home_goals, away_goals
+    )
+    assert data["over_under"] == calculate_over_under(home_goals, away_goals)
+    assert data["both_teams_score"] == calculate_both_teams_score(
+        home_goals, away_goals
+    )
+    assert data["most_likely_scores"] == get_most_likely_scores(
+        home_goals, away_goals
+    )
+
+
+def test_football_prediction_rejects_non_strict_api_identifiers():
+    base_payload = {
+        "home_attack_avg": 1.5,
+        "home_defense_avg": 1.0,
+        "away_attack_avg": 1.2,
+        "away_defense_avg": 1.1,
+        "league_home_avg": 1.4,
+        "league_away_avg": 1.1,
+        "league_id": 262,
+        "season": 2024,
+        "home_team_id": 100,
+        "away_team_id": 200,
+    }
+
+    for field, invalid_value in (
+        ("league_id", "262"),
+        ("league_id", True),
+        ("season", "2024"),
+        ("season", True),
+        ("home_team_id", "100"),
+        ("home_team_id", True),
+        ("away_team_id", "200"),
+        ("away_team_id", True),
+    ):
+        payload = {**base_payload, field: invalid_value}
+
+        response = client.post(
+            "/api/v1/football/predict",
+            json=payload,
+        )
+
+        assert response.status_code == 422, (
+            f"Se aceptó un identificador inválido: "
+            f"{field}={invalid_value!r}"
+        )

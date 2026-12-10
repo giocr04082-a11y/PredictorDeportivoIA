@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from app.schemas.football import (
     FootballAnalysisContext,
@@ -11,7 +11,22 @@ from app.schemas.football import (
     TeamContext,
 )
 from app.services.football_analysis import analyze_football_context
+from app.engines.football.context_adjustments import (
+    adjust_expected_goals_with_context,
+)
 from app.services.football_data import FootballDataService
+from app.engines.football.markets.player_history import (
+    collect_player_match_history,
+    collect_players_match_history,
+)
+from app.engines.football.markets.team_history import collect_team_match_history
+from app.engines.football.markets.team_market_model import (
+    calculate_team_metric_probabilities,
+    calculate_match_total_probabilities,
+)
+from app.engines.football.markets.shots_market_engine import (
+    calculate_player_shots_markets,
+)
 from app.engines.football.expected_goals import (
     calculate_expected_goals,
 )
@@ -38,10 +53,11 @@ class FootballPredictionRequest(BaseModel):
     league_away_avg: float = Field(gt=0, le=10)
 
     # Datos opcionales para recuperar forma reciente automáticamente.
-    league_id: int | None = Field(default=None, gt=0)
-    season: int | None = Field(default=None, ge=2000)
-    home_team_id: int | None = Field(default=None, gt=0)
-    away_team_id: int | None = Field(default=None, gt=0)
+    league_id: StrictInt | None = Field(default=None, gt=0)
+    season: StrictInt | None = Field(default=None, ge=2000)
+    home_team_id: StrictInt | None = Field(default=None, gt=0)
+    away_team_id: StrictInt | None = Field(default=None, gt=0)
+    fixture_id: StrictInt | None = Field(default=None, gt=0)
 
     analysis: FootballAnalysisContext | None = None
 
@@ -54,7 +70,24 @@ class FootballPredictionRequest(BaseModel):
             self.away_team_id,
         )
 
-        if any(value is not None for value in identifiers):
+        if self.fixture_id is not None:
+            if self.home_team_id is None or self.away_team_id is None:
+                raise ValueError(
+                    "Para consultar lesiones por fixture_id se requieren "
+                    "home_team_id y away_team_id."
+                )
+
+            if self.home_team_id == self.away_team_id:
+                raise ValueError(
+                    "Los equipos local y visitante deben ser diferentes."
+                )
+
+            if self.league_id is not None or self.season is not None:
+                if self.league_id is None or self.season is None:
+                    raise ValueError(
+                        "league_id y season deben proporcionarse juntos."
+                    )
+        elif any(value is not None for value in identifiers):
             if not all(value is not None for value in identifiers):
                 raise ValueError(
                     "Para consultar la forma reciente se requieren "
@@ -181,8 +214,8 @@ def _add_home_away_stats(context, team_side, stats):
 
 
 
-def _extract_player_injuries(payload):
-    """Identifica lesiones y sanciones explícitas de API-Football."""
+def _extract_player_injuries(payload, default_team_id=None):
+    """Extrae ausencias según el tipo informado por API-Football."""
     if not isinstance(payload, dict):
         return []
 
@@ -191,46 +224,70 @@ def _extract_player_injuries(payload):
         return []
 
     results = []
+    suspension_terms = ("suspend", "banned", "ban")
+    injury_terms = (
+        "injur", "illness", "virus", "fracture",
+        "muscle", "ligament", "strain", "sprain",
+        "broken", "surgery", "concussion",
+    )
 
     for item in response:
         if not isinstance(item, dict):
             continue
 
         player = item.get("player") or {}
-        if not isinstance(player, dict):
+        team = item.get("team") or {}
+
+        if not isinstance(player, dict) or not isinstance(team, dict):
             continue
 
         name = player.get("name")
+        player_type = player.get("type")
         reason = player.get("reason")
 
         if not isinstance(name, str) or not name.strip():
             continue
-        if not isinstance(reason, str) or not reason.strip():
+        if not isinstance(player_type, str):
             continue
 
-        normalized = reason.strip().lower()
+        team_id = team.get("id", default_team_id)
+        if (
+            isinstance(team_id, bool)
+            or not isinstance(team_id, int)
+            or team_id <= 0
+        ):
+            continue
 
-        suspension_terms = ("suspend", "banned", "ban")
-        injury_terms = (
-            "injur", "illness", "virus", "fracture",
-            "muscle", "ligament", "strain", "sprain",
-            "broken", "surgery", "concussion",
-        )
+        normalized_type = " ".join(player_type.strip().casefold().split())
+        normalized_reason = reason.strip().casefold() if isinstance(reason, str) else ""
 
-        if any(term in normalized for term in suspension_terms):
-            status = "suspended"
-        elif any(term in normalized for term in injury_terms):
-            status = "injured"
+        if normalized_type == "questionable":
+            status = "doubtful"
+            confirmed = False
+        elif normalized_type == "missing fixture":
+            if any(term in normalized_reason for term in suspension_terms):
+                status = "suspended"
+            elif any(term in normalized_reason for term in injury_terms):
+                status = "injured"
+            else:
+                status = "unavailable"
+            confirmed = True
         else:
             continue
 
+        reported_at = item.get("reported_at")
+        if not isinstance(reported_at, str) or not reported_at.strip():
+            reported_at = None
+
         results.append({
+            "team_id": team_id,
             "player_name": name.strip(),
             "status": status,
-            "reason": reason.strip(),
+            "reason": reason.strip() if isinstance(reason, str) and reason.strip() else None,
             "source": "API-Football injuries",
             "updated_at": datetime.now(timezone.utc).isoformat(),
-            "confirmed": True,
+            "reported_at": reported_at,
+            "confirmed": confirmed,
         })
 
     return results
@@ -269,6 +326,8 @@ def _add_player_injuries(context, team_side, injuries):
             source=injury["source"],
             updated_at=injury["updated_at"],
             confirmed=injury["confirmed"],
+            reason=injury.get("reason"),
+            reported_at=injury.get("reported_at"),
         )
 
         if existing_index is not None:
@@ -291,6 +350,307 @@ def _add_player_injuries(context, team_side, injuries):
     return context.model_copy(update={field: players})
 
 
+def _build_player_shots_markets(data_service, context, request):
+    """Calcula mercados individuales usando historial verificable."""
+    result = {"home": [], "away": []}
+    if context is None:
+        return result
+
+    history_cache = {}
+    sides = (
+        ("home", "home_players", request.home_team_id),
+        ("away", "away_players", request.away_team_id),
+    )
+
+    can_collect = (
+        data_service is not None
+        and request.league_id is not None
+        and request.season is not None
+    )
+
+    # Agrupar jugadores elegibles por equipo para compartir consultas.
+    if can_collect:
+        for side, field, team_id in sides:
+            eligible_ids = []
+            seen_ids = set()
+
+            for player in getattr(context, field, []):
+                player_id = player.player_id
+                availability = player.availability
+                availability_status = (
+                    availability.status
+                    if availability is not None
+                    else None
+                )
+
+                if player_id is None:
+                    continue
+
+                if availability_status in {
+                    "injured", "suspended", "unavailable", "doubtful"
+                }:
+                    continue
+
+                if player_id not in seen_ids:
+                    seen_ids.add(player_id)
+                    eligible_ids.append(player_id)
+
+            # Con un solo jugador se conserva la ruta individual.
+            if len(eligible_ids) > 1:
+                grouped_histories = collect_players_match_history(
+                    data_service=data_service,
+                    league_id=request.league_id,
+                    season=request.season,
+                    team_id=team_id,
+                    player_ids=eligible_ids,
+                    last=10,
+                )
+
+                for player_id, history in grouped_histories.items():
+                    history_cache[(team_id, player_id)] = history
+
+    for side, field, team_id in sides:
+        for player in getattr(context, field, []):
+            base = {
+                "player_id": player.player_id,
+                "player_name": player.player_name,
+                "team_id": team_id,
+            }
+
+            if player.player_id is None:
+                result[side].append({
+                    **base,
+                    "status": "missing_player_id",
+                    "reason": "Se necesita el ID del jugador.",
+                    "markets": None,
+                })
+                continue
+
+            availability = player.availability
+            availability_status = (
+                availability.status if availability is not None else None
+            )
+
+            if availability_status in {
+                "injured", "suspended", "unavailable"
+            }:
+                result[side].append({
+                    **base,
+                    "status": "player_unavailable",
+                    "reason": "El jugador figura como baja o no disponible.",
+                    "markets": None,
+                })
+                continue
+
+            if availability_status == "doubtful":
+                result[side].append({
+                    **base,
+                    "status": "availability_uncertain",
+                    "reason": "La disponibilidad no está confirmada.",
+                    "markets": None,
+                })
+                continue
+
+            if not can_collect:
+                result[side].append({
+                    **base,
+                    "status": "history_unavailable",
+                    "reason": "Se necesitan liga y temporada.",
+                    "markets": None,
+                })
+                continue
+
+            cache_key = (team_id, player.player_id)
+
+            if cache_key not in history_cache:
+                history_cache[cache_key] = collect_player_match_history(
+                    data_service=data_service,
+                    league_id=request.league_id,
+                    season=request.season,
+                    team_id=team_id,
+                    player_id=player.player_id,
+                    last=10,
+                )
+
+            history = history_cache[cache_key]
+            markets = calculate_player_shots_markets(
+                history,
+                expected_minutes=player.expected_minutes,
+            )
+
+            statuses = {item["status"] for item in markets.values()}
+
+            if "ok" in statuses:
+                status = "ok"
+            elif len(statuses) == 1:
+                status = next(iter(statuses))
+            else:
+                status = "partial_data"
+
+            result[side].append({
+                **base,
+                "status": status,
+                "evidence": history.get("evidence"),
+                "markets": markets,
+            })
+
+    return result
+
+def _build_team_markets(data_service, request):
+    """Construye mercados colectivos independientes por equipo y totales."""
+    if (
+        data_service is None
+        or not callable(getattr(data_service, "get_completed_fixture_ids", None))
+        or not callable(getattr(data_service, "get_fixture_statistics", None))
+        or request.league_id is None
+        or request.season is None
+        or request.home_team_id is None
+        or request.away_team_id is None
+    ):
+        return {
+            "status": "history_unavailable",
+            "reason": "Se necesitan liga, temporada e identificadores de ambos equipos.",
+            "home": None,
+            "away": None,
+            "match_totals": None,
+        }
+
+    metrics = (
+        "total_shots",
+        "shots_on_target",
+        "corners",
+        "yellow_cards",
+        "red_cards",
+        "total_cards",
+    )
+
+    histories = {}
+    team_results = {}
+
+    for side, team_id in (
+        ("home", request.home_team_id),
+        ("away", request.away_team_id),
+    ):
+        history = collect_team_match_history(
+            data_service=data_service,
+            league_id=request.league_id,
+            season=request.season,
+            team_id=team_id,
+            last=10,
+        )
+
+        histories[side] = history
+
+        team_results[side] = {
+            "team_id": team_id,
+            "markets": {
+                metric: calculate_team_metric_probabilities(
+                    history, metric
+                )
+                for metric in metrics
+            },
+        }
+
+    total_markets = {
+        metric: calculate_match_total_probabilities(
+            [histories["home"], histories["away"]],
+            metric,
+        )
+        for metric in metrics
+    }
+
+    all_markets = [
+        market
+        for side in ("home", "away")
+        for market in team_results[side]["markets"].values()
+    ] + list(total_markets.values())
+
+    overall_status = (
+        "ok"
+        if all(market["status"] == "ok" for market in all_markets)
+        else "partial_data"
+    )
+
+    return {
+        "status": overall_status,
+        "home": team_results["home"],
+        "away": team_results["away"],
+        "match_totals": {"markets": total_markets},
+    }
+
+
+
+def _add_fixture_lineup_players(
+    context, payload, home_team_id, away_team_id
+):
+    """Añade titulares y suplentes sin sobrescribir datos manuales."""
+    if context is None:
+        context = FootballAnalysisContext()
+    if not isinstance(payload, dict):
+        return context
+    response = payload.get("response")
+    if not isinstance(response, list):
+        return context
+
+    for team_id, field in (
+        (home_team_id, "home_players"),
+        (away_team_id, "away_players"),
+    ):
+        rows = [
+            row for row in response
+            if isinstance(row, dict)
+            and isinstance(row.get("team"), dict)
+            and row["team"].get("id") == team_id
+        ]
+        if len(rows) != 1:
+            continue
+
+        players = getattr(context, field)
+        for group in ("startXI", "substitutes"):
+            entries = rows[0].get(group, [])
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                player = entry.get("player", entry)
+                if not isinstance(player, dict):
+                    continue
+                player_id = player.get("id")
+                name = player.get("name")
+                if (
+                    isinstance(player_id, bool)
+                    or not isinstance(player_id, int)
+                    or player_id <= 0
+                    or not isinstance(name, str)
+                    or not name.strip()
+                ):
+                    continue
+
+                existing = next(
+                    (item for item in players
+                     if item.player_id == player_id),
+                    None,
+                )
+                if existing is None:
+                    existing = next(
+                        (item for item in players
+                         if item.player_name.strip().casefold()
+                         == name.strip().casefold()),
+                        None,
+                    )
+                if existing is not None:
+                    if existing.player_id is None:
+                        existing.player_id = player_id
+                else:
+                    players.append(
+                        PlayerContext(
+                            player_id=player_id,
+                            player_name=name.strip(),
+                        )
+                    )
+    return context
+
 @router.post("/predict")
 def predict_football(request: FootballPredictionRequest):
     try:
@@ -307,12 +667,13 @@ def predict_football(request: FootballPredictionRequest):
         away_goals = expected_goals["away_expected_goals"]
 
         analysis_context = request.analysis
+        data_service = None
 
-        # La consulta automática solo se realiza cuando
-        # se proporcionan los cuatro identificadores.
-        if request.league_id is not None:
+        if request.league_id is not None or request.fixture_id is not None:
             data_service = FootballDataService()
 
+        # Forma reciente y estadísticas local/visitante.
+        if request.league_id is not None:
             home_recent_matches = data_service.get_recent_team_form(
                 league_id=request.league_id,
                 season=request.season,
@@ -335,15 +696,12 @@ def predict_football(request: FootballPredictionRequest):
                 "home_team",
                 home_recent_matches,
             )
-
             analysis_context = _add_recent_form(
                 analysis_context,
                 "away_team",
                 away_recent_matches,
             )
 
-            # API-Football devuelve estadísticas de local y visitante
-            # dentro de la respuesta general de cada equipo.
             get_team_statistics = getattr(
                 data_service, "get_team_statistics", None
             )
@@ -356,11 +714,10 @@ def predict_football(request: FootballPredictionRequest):
                         season=request.season,
                         team_id=request.home_team_id,
                     )
-                    home_stats = _extract_venue_stats(
-                        home_payload, "home"
-                    )
                     analysis_context = _add_home_away_stats(
-                        analysis_context, "home_team", home_stats
+                        analysis_context,
+                        "home_team",
+                        _extract_venue_stats(home_payload, "home"),
                     )
 
                 away_team = analysis_context.away_team
@@ -370,44 +727,100 @@ def predict_football(request: FootballPredictionRequest):
                         season=request.season,
                         team_id=request.away_team_id,
                     )
-                    away_stats = _extract_venue_stats(
-                        away_payload, "away"
-                    )
                     analysis_context = _add_home_away_stats(
-                        analysis_context, "away_team", away_stats
+                        analysis_context,
+                        "away_team",
+                        _extract_venue_stats(away_payload, "away"),
                     )
 
-            # Consultar lesiones y sanciones de ambos equipos.
+        # Alineación oficial: antes de aplicar lesiones.
+        if data_service is not None and request.fixture_id is not None:
+            get_fixture_lineups = getattr(
+                data_service, "get_fixture_lineups", None
+            )
+            if callable(get_fixture_lineups):
+                lineup_payload = get_fixture_lineups(request.fixture_id)
+                analysis_context = _add_fixture_lineup_players(
+                    analysis_context,
+                    lineup_payload,
+                    request.home_team_id,
+                    request.away_team_id,
+                )
+
+        # Lesiones y sanciones: consulta por partido o por equipo.
+        if data_service is not None:
             get_player_injuries = getattr(
                 data_service, "get_player_injuries", None
             )
 
             if callable(get_player_injuries):
-                home_payload = get_player_injuries(
-                    league_id=request.league_id,
-                    season=request.season,
-                    team_id=request.home_team_id,
-                )
-                away_payload = get_player_injuries(
-                    league_id=request.league_id,
-                    season=request.season,
-                    team_id=request.away_team_id,
-                )
+                if analysis_context is None:
+                    analysis_context = FootballAnalysisContext()
 
-                analysis_context = _add_player_injuries(
-                    analysis_context,
-                    "home_team",
-                    _extract_player_injuries(home_payload),
-                )
-                analysis_context = _add_player_injuries(
-                    analysis_context,
-                    "away_team",
-                    _extract_player_injuries(away_payload),
-                )
+                if request.fixture_id is not None:
+                    fixture_payload = get_player_injuries(
+                        fixture_id=request.fixture_id
+                    )
+                    injuries = _extract_player_injuries(fixture_payload)
+
+                    for injury in injuries:
+                        if injury["team_id"] == request.home_team_id:
+                            analysis_context = _add_player_injuries(
+                                analysis_context, "home_team", [injury]
+                            )
+                        elif injury["team_id"] == request.away_team_id:
+                            analysis_context = _add_player_injuries(
+                                analysis_context, "away_team", [injury]
+                            )
+
+                elif request.league_id is not None:
+                    home_payload = get_player_injuries(
+                        league_id=request.league_id,
+                        season=request.season,
+                        team_id=request.home_team_id,
+                    )
+                    away_payload = get_player_injuries(
+                        league_id=request.league_id,
+                        season=request.season,
+                        team_id=request.away_team_id,
+                    )
+
+                    analysis_context = _add_player_injuries(
+                        analysis_context,
+                        "home_team",
+                        _extract_player_injuries(
+                            home_payload,
+                            default_team_id=request.home_team_id,
+                        ),
+                    )
+                    analysis_context = _add_player_injuries(
+                        analysis_context,
+                        "away_team",
+                        _extract_player_injuries(
+                            away_payload,
+                            default_team_id=request.away_team_id,
+                        ),
+                    )
 
         analysis_result = analyze_football_context(
             analysis_context
         )
+
+        adjustment_result = adjust_expected_goals_with_context(
+            expected_goals=expected_goals,
+            analysis_result=analysis_result,
+            home_attack_avg=request.home_attack_avg,
+            home_defense_avg=request.home_defense_avg,
+            away_attack_avg=request.away_attack_avg,
+            away_defense_avg=request.away_defense_avg,
+        )
+        expected_goals = adjustment_result["expected_goals"]
+        analysis_result["probability_adjustments"] = adjustment_result["details"]
+        analysis_result["probabilities_adjusted"] = adjustment_result["details"]["applied"]
+
+        # Recalcular todas las probabilidades con los goles ajustados.
+        home_goals = expected_goals["home_expected_goals"]
+        away_goals = expected_goals["away_expected_goals"]
 
         return {
             "sport": "football",
@@ -429,6 +842,12 @@ def predict_football(request: FootballPredictionRequest):
                 away_goals,
             ),
             "analysis": analysis_result,
+            "player_shots_markets": _build_player_shots_markets(
+                data_service,
+                analysis_context,
+                request,
+            ),
+            "team_markets": _build_team_markets(data_service, request),
         }
 
     except RuntimeError as error:

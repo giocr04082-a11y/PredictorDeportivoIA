@@ -19,8 +19,10 @@ def test_extracts_injury():
         "response": [{
             "player": {
                 "name": "Jugador Lesionado",
+                "type": "Missing Fixture",
                 "reason": "Knee Injury",
-            }
+            },
+            "team": {"id": 100}
         }]
     })
 
@@ -33,8 +35,10 @@ def test_extracts_suspension():
         "response": [{
             "player": {
                 "name": "Jugador Suspendido",
+                "type": "Missing Fixture",
                 "reason": "Suspended",
-            }
+            },
+            "team": {"id": 200}
         }]
     })
 
@@ -157,6 +161,7 @@ def test_endpoint_integrates_api_injuries(monkeypatch):
                     "response": [{
                         "player": {
                             "name": "Lesionado Local",
+                            "type": "Missing Fixture",
                             "reason": "Knee Injury",
                         }
                     }]
@@ -190,3 +195,64 @@ def test_endpoint_integrates_api_injuries(monkeypatch):
 
     assert data["analysis"]["home_players"][0]["player_name"] == "Lesionado Local"
     assert data["analysis"]["home_players"][0]["availability"]["status"] == "injured"
+
+
+def test_endpoint_integrates_injuries_by_fixture_id(monkeypatch):
+    calls = []
+
+    class FakeFootballDataService:
+        def get_player_injuries(self, **kwargs):
+            calls.append(kwargs)
+            return {
+                "response": [
+                    {
+                        "player": {
+                            "name": "Lesionado Local",
+                            "type": "Missing Fixture",
+                            "reason": "Knee Injury",
+                        },
+                        "team": {"id": 100},
+                    },
+                    {
+                        "player": {
+                            "name": "Suspendido Visitante",
+                            "type": "Missing Fixture",
+                            "reason": "Suspended",
+                        },
+                        "team": {"id": 200},
+                    },
+                ]
+            }
+
+    monkeypatch.setattr(
+        "app.api.v1.football.FootballDataService",
+        FakeFootballDataService,
+    )
+
+    response = client.post(
+        "/api/v1/football/predict",
+        json={
+            "home_attack_avg": 1.5,
+            "home_defense_avg": 1.0,
+            "away_attack_avg": 1.2,
+            "away_defense_avg": 1.1,
+            "league_home_avg": 1.4,
+            "league_away_avg": 1.1,
+            "fixture_id": 12345,
+            "home_team_id": 100,
+            "away_team_id": 200,
+        },
+    )
+
+    assert response.status_code == 200
+    assert calls == [{"fixture_id": 12345}]
+
+    data = response.json()
+    home_players = data["analysis"]["home_players"]
+    away_players = data["analysis"]["away_players"]
+
+    assert home_players[0]["player_name"] == "Lesionado Local"
+    assert home_players[0]["availability"]["status"] == "injured"
+
+    assert away_players[0]["player_name"] == "Suspendido Visitante"
+    assert away_players[0]["availability"]["status"] == "suspended"

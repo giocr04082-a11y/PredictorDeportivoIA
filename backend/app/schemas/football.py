@@ -21,6 +21,8 @@ class PlayerAvailabilityContext(BaseModel):
     source: str = Field(min_length=1)
     updated_at: datetime
     confirmed: StrictBool
+    reason: Optional[str] = None
+    reported_at: Optional[datetime] = None
 
     @model_validator(mode="after")
     def validate_availability(self):
@@ -32,6 +34,7 @@ class PlayerAvailabilityContext(BaseModel):
             "doubtful",
             "injured",
             "suspended",
+            "unavailable",
         }
 
         if self.status not in valid_statuses:
@@ -46,9 +49,23 @@ class PlayerAvailabilityContext(BaseModel):
         ):
             raise ValueError("La fecha debe incluir zona horaria.")
 
-        if self.status in {"injured", "suspended"} and not self.confirmed:
+        if (
+            self.reported_at is not None
+            and (
+                self.reported_at.tzinfo is None
+                or self.reported_at.utcoffset() is None
+            )
+        ):
             raise ValueError(
-                "Lesiones y sanciones deben estar confirmadas."
+                "La fecha del reporte debe incluir zona horaria."
+            )
+
+        if (
+            self.status in {"injured", "suspended", "unavailable"}
+            and not self.confirmed
+        ):
+            raise ValueError(
+                "Lesiones, sanciones y ausencias deben estar confirmadas."
             )
 
         return self
@@ -124,6 +141,8 @@ class TeamContext(BaseModel):
 
 class PlayerContext(BaseModel):
     player_name: str = Field(min_length=1)
+    player_id: Optional[int] = Field(default=None, gt=0, strict=True)
+    expected_minutes: Optional[int] = Field(default=None, ge=1, le=130, strict=True)
     minutes_played: Optional[int] = Field(default=None, ge=0)
     goals: Optional[int] = Field(default=None, ge=0)
     assists: Optional[int] = Field(default=None, ge=0)

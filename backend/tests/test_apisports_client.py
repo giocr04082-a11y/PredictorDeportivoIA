@@ -7,6 +7,13 @@ from app.services import apisports_client
 from app.services.apisports_client import APISportsClient
 
 
+@pytest.fixture(autouse=True)
+def isolate_client_cache():
+    APISportsClient.clear_cache()
+    yield
+    APISportsClient.clear_cache()
+
+
 def test_client_get_success(monkeypatch):
     monkeypatch.setattr(
         apisports_client,
@@ -138,3 +145,136 @@ def test_client_handles_api_errors(monkeypatch):
         match="API-Football informó errores",
     ):
         client.get("fixtures")
+
+
+def test_client_reuses_cached_response(monkeypatch):
+    monkeypatch.setattr(
+        apisports_client,
+        "APISPORTS_API_KEY",
+        "test-key",
+    )
+
+    response = Mock()
+    response.json.return_value = {
+        "response": [{"fixture": {"id": 123}}]
+    }
+
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(kwargs)
+        return response
+
+    monkeypatch.setattr(apisports_client.httpx, "get", fake_get)
+
+    client = APISportsClient()
+    params = {"league": 39, "season": 2024}
+
+    first = client.get("fixtures", params)
+    first["response"].append({"fixture": {"id": 456}})
+
+    second = client.get("fixtures", params)
+
+    assert len(calls) == 1
+    assert len(second["response"]) == 1
+    assert second["response"][0]["fixture"]["id"] == 123
+
+
+def test_client_uses_separate_cache_for_different_params(monkeypatch):
+    monkeypatch.setattr(
+        apisports_client,
+        "APISPORTS_API_KEY",
+        "test-key",
+    )
+
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(kwargs["params"])
+        response = Mock()
+        response.json.return_value = {"response": []}
+        return response
+
+    monkeypatch.setattr(apisports_client.httpx, "get", fake_get)
+
+    client = APISportsClient()
+
+    client.get("fixtures", {"league": 39, "season": 2024})
+    client.get("fixtures", {"league": 140, "season": 2024})
+
+    assert len(calls) == 2
+
+
+def test_client_does_not_cache_api_errors(monkeypatch):
+    monkeypatch.setattr(
+        apisports_client,
+        "APISPORTS_API_KEY",
+        "test-key",
+    )
+
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(kwargs)
+        response = Mock()
+        response.json.return_value = {
+            "errors": {"season": "Invalid season"}
+        }
+        return response
+
+    monkeypatch.setattr(apisports_client.httpx, "get", fake_get)
+
+    client = APISportsClient()
+    params = {"league": 39, "season": 2024}
+
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="API-Football informó errores"):
+            client.get("fixtures", params)
+
+    assert len(calls) == 2
+
+
+def test_client_expires_cached_response(monkeypatch):
+    monkeypatch.setattr(apisports_client, "APISPORTS_API_KEY", "test-key")
+
+    clock = [100.0]
+    monkeypatch.setattr(apisports_client.time, "monotonic", lambda: clock[0])
+
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(kwargs)
+        response = Mock()
+        response.json.return_value = {"response": []}
+        return response
+
+    monkeypatch.setattr(apisports_client.httpx, "get", fake_get)
+
+    client = APISportsClient()
+    params = {"league": 39, "season": 2024}
+
+    client.get("fixtures", params)
+    clock[0] = 401.0
+    client.get("fixtures", params)
+
+    assert len(calls) == 2
+
+
+def test_client_cache_respects_maximum_entries(monkeypatch):
+    monkeypatch.setattr(apisports_client, "APISPORTS_API_KEY", "test-key")
+    monkeypatch.setattr(APISportsClient, "MAX_CACHE_ENTRIES", 2)
+
+    def fake_get(*args, **kwargs):
+        response = Mock()
+        response.json.return_value = {"response": []}
+        return response
+
+    monkeypatch.setattr(apisports_client.httpx, "get", fake_get)
+
+    client = APISportsClient()
+
+    client.get("fixtures", {"league": 39, "season": 2022})
+    client.get("fixtures", {"league": 39, "season": 2023})
+    client.get("fixtures", {"league": 39, "season": 2024})
+
+    assert len(APISportsClient._cache) == 2

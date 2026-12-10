@@ -129,7 +129,11 @@ class FootballDataService:
         ]
 
     def get_fixture_statistics(self, fixture_id: int):
-        if fixture_id <= 0:
+        if (
+            isinstance(fixture_id, bool)
+            or not isinstance(fixture_id, int)
+            or fixture_id <= 0
+        ):
             raise ValueError("El ID del partido debe ser positivo.")
 
         return self.client.get(
@@ -138,7 +142,11 @@ class FootballDataService:
         )
 
     def get_fixture_lineups(self, fixture_id: int):
-        if fixture_id <= 0:
+        if (
+            isinstance(fixture_id, bool)
+            or not isinstance(fixture_id, int)
+            or fixture_id <= 0
+        ):
             raise ValueError("El ID del partido debe ser positivo.")
 
         return self.client.get(
@@ -147,7 +155,11 @@ class FootballDataService:
         )
 
     def get_fixture_players(self, fixture_id: int):
-        if fixture_id <= 0:
+        if (
+            isinstance(fixture_id, bool)
+            or not isinstance(fixture_id, int)
+            or fixture_id <= 0
+        ):
             raise ValueError("El ID del partido debe ser positivo.")
 
         return self.client.get(
@@ -157,24 +169,45 @@ class FootballDataService:
 
     def get_player_injuries(
         self,
-        league_id: int,
-        season: int,
+        league_id: int | None = None,
+        season: int | None = None,
         team_id: int | None = None,
+        fixture_id: int | None = None,
     ):
-        if league_id <= 0:
-            raise ValueError("El ID de la liga debe ser positivo.")
+        if fixture_id is not None:
+            if isinstance(fixture_id, bool) or not isinstance(fixture_id, int) or fixture_id <= 0:
+                raise ValueError("El ID del partido debe ser positivo.")
 
-        if season < 2000:
-            raise ValueError("La temporada no es válida.")
+        if league_id is not None:
+            if isinstance(league_id, bool) or not isinstance(league_id, int) or league_id <= 0:
+                raise ValueError("El ID de la liga debe ser positivo.")
 
-        params = {
-            "league": league_id,
-            "season": season,
-        }
+        if season is not None:
+            if isinstance(season, bool) or not isinstance(season, int) or season < 2000:
+                raise ValueError("La temporada no es válida.")
+
+        if (league_id is None) != (season is None):
+            raise ValueError("Liga y temporada deben proporcionarse juntas.")
 
         if team_id is not None:
-            if team_id <= 0:
+            if isinstance(team_id, bool) or not isinstance(team_id, int) or team_id <= 0:
                 raise ValueError("El ID del equipo debe ser positivo.")
+            if league_id is None or season is None:
+                raise ValueError("Para consultar por equipo se requieren liga y temporada.")
+
+        if fixture_id is None and league_id is None:
+            raise ValueError("Se requiere fixture_id o liga y temporada.")
+
+        params = {}
+
+        if fixture_id is not None:
+            params["fixture"] = fixture_id
+
+        if league_id is not None:
+            params["league"] = league_id
+            params["season"] = season
+
+        if team_id is not None:
             params["team"] = team_id
 
         return self.client.get("injuries", params)
@@ -208,3 +241,82 @@ class FootballDataService:
             params["venue"] = venue
 
         return self.client.get("teams/statistics", params)
+
+    def get_completed_fixture_ids(
+        self,
+        league_id: int,
+        season: int,
+        team_id: int,
+        last: int = 10,
+    ):
+        if isinstance(league_id, bool) or not isinstance(league_id, int) or league_id <= 0:
+            raise ValueError("El ID de la liga debe ser positivo.")
+
+        if isinstance(season, bool) or not isinstance(season, int) or season < 2000:
+            raise ValueError("La temporada no es válida.")
+
+        if isinstance(team_id, bool) or not isinstance(team_id, int) or team_id <= 0:
+            raise ValueError("El ID del equipo debe ser positivo.")
+
+        if isinstance(last, bool) or not isinstance(last, int) or last <= 0:
+            raise ValueError("La cantidad de partidos debe ser positiva.")
+
+        result = self.get_fixtures(
+            league_id=league_id,
+            season=season,
+            team_id=team_id,
+            last=last,
+        )
+
+        response = result.get("response", []) if isinstance(result, dict) else []
+
+        if not isinstance(response, list):
+            return []
+
+        completed_statuses = {"FT", "AET", "PEN"}
+        fixtures = []
+
+        for item in response:
+            if not isinstance(item, dict):
+                continue
+
+            fixture = item.get("fixture")
+            if not isinstance(fixture, dict):
+                continue
+
+            fixture_id = fixture.get("id")
+            status = fixture.get("status")
+
+            if (
+                isinstance(fixture_id, bool)
+                or not isinstance(fixture_id, int)
+                or fixture_id <= 0
+                or not isinstance(status, dict)
+                or status.get("short") not in completed_statuses
+            ):
+                continue
+
+            teams = item.get("teams")
+            if not isinstance(teams, dict):
+                continue
+
+            home = teams.get("home")
+            away = teams.get("away")
+
+            home_id = home.get("id") if isinstance(home, dict) else None
+            away_id = away.get("id") if isinstance(away, dict) else None
+
+            if home_id != team_id and away_id != team_id:
+                continue
+
+            fixtures.append({
+                "fixture_id": fixture_id,
+                "date": fixture.get("date"),
+            })
+
+        fixtures.sort(
+            key=lambda item: item["date"] or "",
+            reverse=True,
+        )
+
+        return fixtures[:last]

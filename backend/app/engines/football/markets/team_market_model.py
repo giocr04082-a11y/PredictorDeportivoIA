@@ -1,0 +1,143 @@
+"""Modelos Poisson independientes para mercados colectivos."""
+
+import math
+
+MINIMUM_MATCHES = 10
+THRESHOLDS = (1, 2, 3)
+VALID_METRICS = {
+    "total_shots",
+    "shots_on_target",
+    "corners",
+    "yellow_cards",
+    "red_cards",
+    "total_cards",
+}
+
+
+def _validate_metric(metric):
+    if not isinstance(metric, str) or metric not in VALID_METRICS:
+        raise ValueError("Métrica colectiva no reconocida.")
+
+
+def _poisson_tail(expected, threshold):
+    if expected == 0:
+        return 0.0
+    cumulative = sum(
+        math.exp(-expected) * expected**k / math.factorial(k)
+        for k in range(threshold)
+    )
+    return min(1.0, max(0.0, 1.0 - cumulative))
+
+
+def _build_result(values):
+    count = len(values)
+    evidence = {
+        "matches_available": count,
+        "minimum_matches": MINIMUM_MATCHES,
+        "sufficient_data": count >= MINIMUM_MATCHES,
+    }
+
+    if count < MINIMUM_MATCHES:
+        return {
+            "status": "insufficient_data",
+            "expected_count": None,
+            "probabilities": None,
+            "evidence": evidence,
+        }
+
+    expected = sum(values) / count
+    return {
+        "status": "ok",
+        "expected_count": round(expected, 4),
+        "probabilities": {
+            f"{threshold}_plus": round(
+                _poisson_tail(expected, threshold), 6
+            )
+            for threshold in THRESHOLDS
+        },
+        "evidence": evidence,
+    }
+
+
+def calculate_team_metric_probabilities(history, metric):
+    """Calcula un mercado por equipo sin duplicar ni mezclar partidos."""
+    _validate_metric(metric)
+    if not isinstance(history, dict):
+        raise ValueError("Historial no válido.")
+
+    matches = history.get("matches", [])
+    if not isinstance(matches, list):
+        raise ValueError("La lista de partidos no es válida.")
+
+    unique_matches = {}
+    conflicting_fixtures = set()
+
+    for match in matches:
+        if not isinstance(match, dict):
+            continue
+
+        fixture_id = match.get("fixture_id")
+        value = match.get(metric)
+
+        if (
+            isinstance(fixture_id, bool)
+            or not isinstance(fixture_id, int)
+            or fixture_id <= 0
+            or isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < 0
+            or fixture_id in conflicting_fixtures
+        ):
+            continue
+
+        if fixture_id in unique_matches and unique_matches[fixture_id] != value:
+            unique_matches.pop(fixture_id)
+            conflicting_fixtures.add(fixture_id)
+        else:
+            unique_matches[fixture_id] = value
+
+    return _build_result(list(unique_matches.values()))
+
+
+def calculate_match_total_probabilities(histories, metric):
+    """Calcula totales por partido; excluye duplicados contradictorios."""
+    _validate_metric(metric)
+    if not isinstance(histories, list):
+        raise ValueError("Los historiales deben ser una lista.")
+
+    unique_matches = {}
+    conflicting_fixtures = set()
+
+    for history in histories:
+        if not isinstance(history, dict):
+            continue
+        matches = history.get("matches", [])
+        if not isinstance(matches, list):
+            continue
+
+        for match in matches:
+            if not isinstance(match, dict):
+                continue
+
+            fixture_id = match.get("fixture_id")
+            totals = match.get("match_totals")
+            value = totals.get(metric) if isinstance(totals, dict) else None
+
+            if (
+                isinstance(fixture_id, bool)
+                or not isinstance(fixture_id, int)
+                or fixture_id <= 0
+                or isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+                or fixture_id in conflicting_fixtures
+            ):
+                continue
+
+            if fixture_id in unique_matches and unique_matches[fixture_id] != value:
+                unique_matches.pop(fixture_id)
+                conflicting_fixtures.add(fixture_id)
+            else:
+                unique_matches[fixture_id] = value
+
+    return _build_result(list(unique_matches.values()))
