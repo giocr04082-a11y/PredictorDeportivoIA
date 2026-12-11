@@ -2,6 +2,7 @@ import pytest
 
 from app.engines.football.markets.player_history import (
     collect_player_match_history,
+    collect_players_match_history,
 )
 
 
@@ -25,7 +26,11 @@ def make_payload(
     minutes=90,
     shots=5,
     shots_on_target=2,
+    substitute=None,
 ):
+    games = {"minutes": minutes}
+    if substitute is not None:
+        games["substitute"] = substitute
     return {
         "response": [{
             "team": {"id": team_id},
@@ -35,7 +40,7 @@ def make_payload(
                     "name": "Player One",
                 },
                 "statistics": [{
-                    "games": {"minutes": minutes},
+                    "games": games,
                     "shots": {
                         "total": shots,
                         "on": shots_on_target,
@@ -193,3 +198,84 @@ def test_duplicate_fixture_ids_are_collected_once():
 
     assert len(result["matches"]) == 1
     assert service.requested == [101]
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_history_preserves_historical_substitute_role(value):
+    service = FakeDataService(
+        [{"fixture_id": 101, "date": "2024-05-10"}],
+        {101: make_payload(substitute=value)},
+    )
+    result = collect_player_match_history(
+        service, 39, 2024, 10, 100
+    )
+    assert result["matches"][0]["is_substitute"] is value
+
+
+def test_history_keeps_unknown_substitute_role():
+    service = FakeDataService(
+        [{"fixture_id": 101, "date": "2024-05-10"}],
+        {101: make_payload()},
+    )
+    result = collect_player_match_history(
+        service, 39, 2024, 10, 100
+    )
+    assert result["matches"][0]["is_substitute"] is None
+
+
+
+def test_history_stops_after_ten_valid_appearances():
+    fixtures = [
+        {"fixture_id": index, "date": f"2024-05-{index:02d}"}
+        for index in range(1, 16)
+    ]
+    payloads = {
+        index: make_payload()
+        for index in range(1, 16)
+    }
+    service = FakeDataService(fixtures, payloads)
+
+    result = collect_player_match_history(
+        service, 39, 2024, 10, 100, last=30
+    )
+
+    assert result["evidence"]["appearances"] == 10
+    assert service.requested == list(range(1, 11))
+
+
+def test_grouped_history_waits_for_every_player_to_reach_ten_appearances():
+    fixtures = [
+        {"fixture_id": index, "date": f"2024-05-{index:02d}"}
+        for index in range(1, 13)
+    ]
+    payloads = {}
+
+    for index in range(1, 13):
+        payload = make_payload(player_id=100)
+
+        if index >= 3:
+            second_player = make_payload(player_id=101)
+            payload["response"][0]["players"].append(
+                second_player["response"][0]["players"][0]
+            )
+
+        payloads[index] = payload
+
+    service = FakeDataService(fixtures, payloads)
+
+    result = collect_players_match_history(
+        service, 39, 2024, 10, [100, 101], last=30
+    )
+
+    assert result[100]["evidence"]["appearances"] == 12
+    assert result[101]["evidence"]["appearances"] == 10
+    assert service.requested == list(range(1, 13))
+
+
+def test_rejects_history_limit_above_thirty():
+    service = FakeDataService([], {})
+
+    with pytest.raises(ValueError, match="no puede superar 30"):
+        collect_player_match_history(
+            service, 39, 2024, 10, 100, last=31
+        )

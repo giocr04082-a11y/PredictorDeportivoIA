@@ -6,14 +6,17 @@ from app.engines.football.markets.player_markets import (
 )
 
 
-def make_payload(shots=None, minutes=90):
+def make_payload(shots=None, minutes=90, substitute=None):
+    games = {"minutes": minutes}
+    if substitute is not None:
+        games["substitute"] = substitute
     return {
         "response": [{
             "team": {"id": 10},
             "players": [{
                 "player": {"id": 100, "name": "Player One"},
                 "statistics": [{
-                    "games": {"minutes": minutes},
+                    "games": games,
                     "shots": {"total": 5, "on": 2} if shots is None else shots,
                 }],
             }],
@@ -109,3 +112,23 @@ def test_minutes_are_extracted_from_second_statistics_group():
     assert result[0].minutes_played == 75
     assert result[0].total_shots == 5
     assert result[0].shots_on_target == 2
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_extracts_historical_substitute_role(value):
+    result = extract_player_market_stats(
+        make_payload(substitute=value)
+    )
+    assert result[0].is_substitute is value
+
+
+def test_missing_substitute_role_remains_unknown():
+    result = extract_player_market_stats(make_payload())
+    assert result[0].is_substitute is None
+
+
+def test_invalid_substitute_role_remains_unknown():
+    result = extract_player_market_stats(
+        make_payload(substitute="false")
+    )
+    assert result[0].is_substitute is None

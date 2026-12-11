@@ -15,6 +15,7 @@ from app.engines.football.context_adjustments import (
     adjust_expected_goals_with_context,
 )
 from app.services.football_data import FootballDataService
+from app.services.apisports_client import APISportsError
 from app.engines.football.markets.player_history import (
     collect_player_match_history,
     collect_players_match_history,
@@ -26,6 +27,9 @@ from app.engines.football.markets.team_market_model import (
 )
 from app.engines.football.markets.shots_market_engine import (
     calculate_player_shots_markets,
+)
+from app.engines.football.markets.player_minutes import (
+    estimate_expected_minutes,
 )
 from app.engines.football.expected_goals import (
     calculate_expected_goals,
@@ -448,7 +452,7 @@ def _build_player_shots_markets(data_service, context, request):
                     season=request.season,
                     team_id=team_id,
                     player_ids=eligible_ids,
-                    last=10,
+                    last=30,
                 )
 
                 for player_id, history in grouped_histories.items():
@@ -538,13 +542,18 @@ def _build_player_shots_markets(data_service, context, request):
                     season=request.season,
                     team_id=team_id,
                     player_id=player.player_id,
-                    last=10,
+                    last=30,
                 )
 
             history = history_cache[cache_key]
+            minutes_estimate = estimate_expected_minutes(
+                history=history,
+                lineup_role=player.lineup_role,
+                supplied_expected_minutes=player.expected_minutes,
+            )
             markets = calculate_player_shots_markets(
                 history,
-                expected_minutes=player.expected_minutes,
+                expected_minutes=minutes_estimate["minutes"],
             )
 
             statuses = {item["status"] for item in markets.values()}
@@ -560,6 +569,9 @@ def _build_player_shots_markets(data_service, context, request):
                 **base,
                 "status": status,
                 "evidence": history.get("evidence"),
+                "expected_minutes": minutes_estimate["minutes"],
+                "expected_minutes_source": minutes_estimate["source"],
+                "expected_minutes_matches_used": minutes_estimate["matches_used"],
                 "markets": markets,
             })
 
@@ -933,6 +945,18 @@ def predict_football(request: FootballPredictionRequest):
             ),
             "team_markets": _build_team_markets(data_service, request),
         }
+
+    except APISportsError as error:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": error.code,
+                "message": (
+                    "No se pudieron recuperar datos de API-Football: "
+                    f"{error}"
+                ),
+            },
+        )
 
     except RuntimeError as error:
         raise HTTPException(

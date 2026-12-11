@@ -3,6 +3,7 @@ from app.engines.football.markets.player_markets import (
 )
 
 MINIMUM_MATCHES = 10
+MAX_HISTORY_FIXTURES = 30
 
 
 def _validate_parameters(league_id, season, team_id, last):
@@ -17,6 +18,10 @@ def _validate_parameters(league_id, season, team_id, last):
 
     if league_id <= 0 or team_id <= 0 or last <= 0:
         raise ValueError("Los identificadores y last deben ser positivos.")
+    if last > MAX_HISTORY_FIXTURES:
+        raise ValueError(
+            f"last no puede superar {MAX_HISTORY_FIXTURES} partidos."
+        )
 
     if season < 2000:
         raise ValueError("La temporada no es válida.")
@@ -55,7 +60,7 @@ def collect_players_match_history(
     season: int,
     team_id: int,
     player_ids: list[int],
-    last: int = 10,
+    last: int = MAX_HISTORY_FIXTURES,
 ):
     """Recopila el historial de varios jugadores compartiendo consultas."""
 
@@ -145,9 +150,16 @@ def collect_players_match_history(
                 "fixture_id": fixture_id,
                 "date": fixture.get("date"),
                 "minutes_played": stats.minutes_played,
+                "is_substitute": stats.is_substitute,
                 "total_shots": stats.total_shots,
                 "shots_on_target": stats.shots_on_target,
             })
+
+        if all(
+            len(matches_by_player[player_id]) >= MINIMUM_MATCHES
+            for player_id in unique_player_ids
+        ):
+            break
 
     return {
         player_id: _build_history(
@@ -165,7 +177,7 @@ def collect_player_match_history(
     season: int,
     team_id: int,
     player_id: int,
-    last: int = 10,
+    last: int = MAX_HISTORY_FIXTURES,
 ):
     """Mantiene la interfaz individual usando el recolector agrupado."""
 

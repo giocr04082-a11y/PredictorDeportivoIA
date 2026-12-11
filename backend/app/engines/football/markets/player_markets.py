@@ -127,12 +127,26 @@ def extract_player_market_stats(payload):
                     if minutes_played is not None:
                         break
 
+            is_substitute = None
+            if isinstance(statistics, list):
+                for stat_group in statistics:
+                    if not isinstance(stat_group, dict):
+                        continue
+                    games = stat_group.get("games")
+                    if not isinstance(games, dict):
+                        continue
+                    substitute_value = games.get("substitute")
+                    if isinstance(substitute_value, bool):
+                        is_substitute = substitute_value
+                        break
+
             results.append(
                 PlayerMatchMarketStats(
                     player_id=player_id,
                     player_name=player_name.strip(),
                     team_id=team_id,
                     minutes_played=minutes_played,
+                    is_substitute=is_substitute,
                     **values,
                 )
             )

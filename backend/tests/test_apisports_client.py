@@ -278,3 +278,42 @@ def test_client_cache_respects_maximum_entries(monkeypatch):
     client.get("fixtures", {"league": 39, "season": 2024})
 
     assert len(APISportsClient._cache) == 2
+
+
+def test_client_classifies_plan_restriction(monkeypatch):
+    monkeypatch.setattr(apisports_client, "APISPORTS_API_KEY", "test-key")
+    response = Mock()
+    response.json.return_value = {
+        "errors": {
+            "plan": "Free plans do not have access to this season"
+        }
+    }
+    monkeypatch.setattr(
+        apisports_client.httpx, "get",
+        lambda *args, **kwargs: response,
+    )
+
+    with pytest.raises(apisports_client.APISportsError) as captured:
+        APISportsClient().get(
+            "fixtures", {"league": 262, "season": 2026}
+        )
+
+    assert isinstance(captured.value, RuntimeError)
+    assert captured.value.code == "plan_restricted"
+
+
+def test_client_classifies_other_provider_errors(monkeypatch):
+    monkeypatch.setattr(apisports_client, "APISPORTS_API_KEY", "test-key")
+    response = Mock()
+    response.json.return_value = {
+        "errors": {"general": "Unexpected provider error"}
+    }
+    monkeypatch.setattr(
+        apisports_client.httpx, "get",
+        lambda *args, **kwargs: response,
+    )
+
+    with pytest.raises(apisports_client.APISportsError) as captured:
+        APISportsClient().get("fixtures")
+
+    assert captured.value.code == "provider_error"

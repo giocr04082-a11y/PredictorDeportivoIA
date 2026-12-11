@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field, StrictInt, StrictStr, model_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr, model_validator
 
 
 class MarketEvidence(BaseModel):
@@ -50,6 +50,7 @@ class PlayerMatchMarketStats(BaseModel):
     player_name: StrictStr = Field(min_length=1)
     team_id: StrictInt = Field(gt=0)
     minutes_played: Optional[StrictInt] = Field(default=None, ge=0)
+    is_substitute: Optional[StrictBool] = None
     total_shots: Optional[StrictInt] = Field(default=None, ge=0)
     shots_on_target: Optional[StrictInt] = Field(default=None, ge=0)
 

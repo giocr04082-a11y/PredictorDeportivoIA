@@ -483,3 +483,42 @@ def test_injury_without_id_skips_ambiguous_duplicate_names():
 
     assert len(context.home_players) == 2
     assert all(player.availability is None for player in context.home_players)
+
+
+def test_prediction_endpoint_returns_structured_plan_restriction(
+    monkeypatch,
+):
+    from app.services.apisports_client import APISportsError
+
+    class RejectedFootballDataService:
+        def get_recent_team_form(self, *args, **kwargs):
+            raise APISportsError(
+                "plan_restricted",
+                "Free plans do not have access to this season",
+            )
+
+    monkeypatch.setattr(
+        "app.api.v1.football.FootballDataService",
+        RejectedFootballDataService,
+    )
+
+    response = client.post(
+        "/api/v1/football/predict",
+        json={
+            "home_attack_avg": 1.5,
+            "home_defense_avg": 1.0,
+            "away_attack_avg": 1.2,
+            "away_defense_avg": 1.1,
+            "league_home_avg": 1.4,
+            "league_away_avg": 1.1,
+            "league_id": 262,
+            "season": 2026,
+            "home_team_id": 2295,
+            "away_team_id": 2278,
+        },
+    )
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["code"] == "plan_restricted"
+    assert "Free plans" in detail["message"]

@@ -7,11 +7,13 @@ def make_player(
     player_id=500,
     expected_minutes=90,
     availability=SimpleNamespace(status="available", confirmed=True),
+    lineup_role=None,
 ):
     return SimpleNamespace(
         player_id=player_id,
         player_name="Jugador de prueba",
         expected_minutes=expected_minutes,
+        lineup_role=lineup_role,
         availability=availability,
     )
 
@@ -56,9 +58,10 @@ def make_context(player):
 
 def test_player_shots_markets_calculate_independent_probabilities(monkeypatch):
     history = make_history()
+    calls = []
     monkeypatch.setattr(
         "app.api.v1.football.collect_player_match_history",
-        lambda **kwargs: history,
+        lambda **kwargs: (calls.append(kwargs) or history),
     )
 
     result = _build_player_shots_markets(
@@ -69,6 +72,7 @@ def test_player_shots_markets_calculate_independent_probabilities(monkeypatch):
 
     player_result = result["home"][0]
 
+    assert calls[0]["last"] == 30
     assert player_result["status"] == "ok"
     assert player_result["markets"]["total_shots"]["status"] == "ok"
     assert player_result["markets"]["shots_on_target"]["status"] == "ok"
@@ -103,7 +107,7 @@ def test_player_shots_markets_reject_insufficient_history(monkeypatch):
     assert markets["shots_on_target"]["probabilities"] is None
 
 
-def test_player_shots_markets_require_expected_minutes(monkeypatch):
+def test_player_shots_markets_estimate_minutes_from_unknown_role_history(monkeypatch):
     history = make_history()
     monkeypatch.setattr(
         "app.api.v1.football.collect_player_match_history",
@@ -116,12 +120,32 @@ def test_player_shots_markets_require_expected_minutes(monkeypatch):
         make_request(),
     )
 
-    markets = result["home"][0]["markets"]
+    player = result["home"][0]
+    assert player["expected_minutes"] == 90
+    assert player["expected_minutes_source"] == "historical_all_roles"
+    assert player["expected_minutes_matches_used"] == 10
+    assert player["markets"]["total_shots"]["status"] == "ok"
+    assert player["markets"]["shots_on_target"]["status"] == "ok"
 
-    assert markets["total_shots"]["status"] == "missing_expected_minutes"
-    assert markets["shots_on_target"]["status"] == "missing_expected_minutes"
-    assert markets["total_shots"]["probabilities"] is None
-    assert markets["shots_on_target"]["probabilities"] is None
+
+def test_player_shots_markets_do_not_estimate_without_enough_history(monkeypatch):
+    history = make_history(4)
+    monkeypatch.setattr(
+        "app.api.v1.football.collect_player_match_history",
+        lambda **kwargs: history,
+    )
+
+    result = _build_player_shots_markets(
+        object(),
+        make_context(make_player(expected_minutes=None)),
+        make_request(),
+    )
+
+    player = result["home"][0]
+    assert player["expected_minutes"] is None
+    assert player["expected_minutes_source"] == "insufficient_history"
+    assert player["markets"]["total_shots"]["status"] == "insufficient_data"
+    assert player["markets"]["total_shots"]["probabilities"] is None
 
 
 def test_player_without_id_does_not_request_history(monkeypatch):
@@ -245,5 +269,6 @@ def test_multiple_players_share_grouped_history(monkeypatch):
     assert len(result["home"]) == 2
     assert all(player["status"] == "ok" for player in result["home"])
     assert len(calls) == 1
+    assert calls[0]["last"] == 30
     assert calls[0]["team_id"] == 10
     assert set(calls[0]["player_ids"]) == {500, 501}

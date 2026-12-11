@@ -12,6 +12,14 @@ from app.core.config import (
 )
 
 
+class APISportsError(RuntimeError):
+    """Error de API-Football con categoría identificable."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(message)
+
+
 class APISportsClient:
     _cache = {}
     _cache_lock = threading.Lock()
@@ -120,29 +128,45 @@ class APISportsClient:
             data = response.json()
 
         except httpx.HTTPStatusError as exc:
-            raise RuntimeError(
-                f"Error HTTP de API-Football: "
-                f"{exc.response.status_code}"
+            raise APISportsError(
+                "http_error",
+                f"Error HTTP de API-Football: {exc.response.status_code}",
             ) from None
 
         except httpx.RequestError as exc:
-            raise RuntimeError(
-                f"Error de conexión: {type(exc).__name__}: {exc}"
+            raise APISportsError(
+                "connection_error",
+                f"Error de conexión: {type(exc).__name__}: {exc}",
             ) from None
 
         except ValueError:
-            raise RuntimeError(
-                "API-Football devolvió una respuesta JSON inválida"
+            raise APISportsError(
+                "invalid_response",
+                "API-Football devolvió una respuesta JSON inválida",
             ) from None
 
         if not isinstance(data, dict):
-            raise RuntimeError(
-                "API-Football devolvió una respuesta inesperada"
+            raise APISportsError(
+                "invalid_response",
+                "API-Football devolvió una respuesta inesperada",
             )
 
         if data.get("errors"):
-            raise RuntimeError(
-                f"API-Football informó errores: {data['errors']}"
+            provider_errors = data["errors"]
+            normalized_errors = str(provider_errors).lower()
+
+            restricted = (
+                "free plans" in normalized_errors
+                or (
+                    "plan" in normalized_errors
+                    and "season" in normalized_errors
+                )
+            )
+            code = "plan_restricted" if restricted else "provider_error"
+
+            raise APISportsError(
+                code,
+                f"API-Football informó errores: {provider_errors}",
             )
 
         if ttl > 0:

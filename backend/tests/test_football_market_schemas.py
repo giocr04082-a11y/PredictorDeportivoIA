@@ -88,3 +88,24 @@ def test_market_evidence_rejects_empty_source():
             source=" ",
             matches_available=5,
         )
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_player_market_stats_accepts_substitute_boolean(value):
+    stats = PlayerMatchMarketStats(
+        player_id=100,
+        player_name="Jugador de prueba",
+        team_id=33,
+        is_substitute=value,
+    )
+    assert stats.is_substitute is value
+
+
+def test_player_market_stats_rejects_non_boolean_substitute():
+    with pytest.raises(ValidationError):
+        PlayerMatchMarketStats(
+            player_id=100,
+            player_name="Jugador de prueba",
+            team_id=33,
+            is_substitute="false",
+        )
