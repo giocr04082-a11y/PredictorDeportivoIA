@@ -17,6 +17,7 @@ from app.engines.football.context_adjustments import (
     adjust_expected_goals_with_context,
 )
 from app.services.football_data import FootballDataService
+from app.services.espn_data import ESPNDataService, ESPNDataError
 from app.services.apisports_client import APISportsError
 from app.engines.football.markets.player_history import (
     collect_player_match_history,
@@ -1285,7 +1286,37 @@ def get_football_matches(
     season: int | None = Query(default=None, ge=2000),
     team_id: int | None = Query(default=None, gt=0),
     status: str | None = None,
+    source: str = "apisports",
 ):
+    source = source.strip().lower()
+
+    if source not in ("apisports", "espn"):
+        raise HTTPException(
+            status_code=400,
+            detail="Proveedor no válido. Usa apisports o espn.",
+        )
+
+    if source == "espn":
+        if date is None:
+            raise HTTPException(
+                status_code=400,
+                detail="ESPN requiere una fecha en formato YYYY-MM-DD.",
+            )
+        if league_id is not None or season is not None or team_id is not None or status is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="La consulta ESPN solo admite el parámetro date.",
+            )
+        try:
+            return ESPNDataService().get_matches(date)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
+        except ESPNDataError as error:
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "espn_error", "message": str(error)},
+            )
+
     if (league_id is None) != (season is None):
         raise HTTPException(
             status_code=400,

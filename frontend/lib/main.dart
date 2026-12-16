@@ -79,7 +79,7 @@ class _AppShellState extends State<AppShell> {
 
     try {
       final uri = Uri.parse(
-        '$backendBaseUrl/api/v1/football/matches?date=${_todayDate()}',
+        '$backendBaseUrl/api/v1/football/matches?date=${_todayDate()}&source=espn',
       );
       final response = await http.get(uri).timeout(
         const Duration(seconds: 30),
@@ -588,12 +588,15 @@ class FootballScreen extends StatefulWidget {
 }
 
 class _FootballScreenState extends State<FootballScreen> {
+  bool get isEspnMatch =>
+      widget.match?['provider']?.toString().toLowerCase() == 'espn';
+
   @override
   void initState() {
     super.initState();
 
     final match = widget.match;
-    if (match == null) return;
+    if (match == null || isEspnMatch) return;
 
     final fixture = match['fixture'] is Map
         ? Map<String, dynamic>.from(match['fixture'] as Map)
@@ -660,6 +663,16 @@ class _FootballScreenState extends State<FootballScreen> {
   }
 
   Future<void> analyze() async {
+    if (isEspnMatch) {
+      setState(() {
+        loading = false;
+        result = null;
+        error = 'El análisis predictivo de este partido aún no está disponible. '
+            'Faltan estadísticas históricas verificadas de ESPN.';
+      });
+      return;
+    }
+
     FocusScope.of(context).unfocus();
 
     setState(() {
@@ -1335,6 +1348,22 @@ class _FootballScreenState extends State<FootballScreen> {
             style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
           ),
 
+          if (isEspnMatch)
+            Card(
+              color: Colors.orange.withValues(alpha: 0.12),
+              child: const Padding(
+                padding: EdgeInsets.all(14),
+                child: Text(
+                  'PARTIDO DEL CALENDARIO ESPN\n\n'
+                  'Este encuentro procede de ESPN. Sus identificadores '
+                  'no son compatibles con API-Football. El análisis '
+                  'predictivo estará disponible cuando integremos y '
+                  'verifiquemos sus estadísticas históricas. '
+                  'No se generarán predicciones con datos inventados.',
+                  style: TextStyle(color: Colors.orangeAccent),
+                ),
+              ),
+            ),
           _sectionTitle('Estadísticas del partido'),
           input('home_attack_avg', 'Ataque del local'),
           const SizedBox(height: 10),
@@ -1367,7 +1396,7 @@ class _FootballScreenState extends State<FootballScreen> {
 
           const SizedBox(height: 20),
           FilledButton.icon(
-            onPressed: loading ? null : analyze,
+            onPressed: (loading || isEspnMatch) ? null : analyze,
             icon: loading
                 ? const SizedBox(
                     width: 18,
@@ -1376,7 +1405,11 @@ class _FootballScreenState extends State<FootballScreen> {
                   )
                 : const Icon(Icons.analytics),
             label: Text(
-              loading ? 'ANALIZANDO...' : 'ANALIZAR PARTIDO',
+              loading
+                  ? 'ANALIZANDO...'
+                  : (isEspnMatch
+                      ? 'ANÁLISIS NO DISPONIBLE'
+                      : 'ANALIZAR PARTIDO'),
             ),
           ),
 
