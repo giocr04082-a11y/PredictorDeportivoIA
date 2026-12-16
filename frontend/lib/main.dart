@@ -172,32 +172,36 @@ class _AppShellState extends State<AppShell> {
     final awayGoals = goals['away'];
     final played = homeGoals != null && awayGoals != null;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${league['name'] ?? 'Competición'} · ${league['country'] ?? ''}',
-              style: const TextStyle(color: Colors.white60, fontSize: 12),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      _teamLogo(home['logo']),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          home['name']?.toString() ?? 'Local',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+    return InkWell(
+      onTap: () => openFootballAnalyzer(
+        match: Map<String, dynamic>.from(m),
+      ),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${league['name'] ?? 'Competición'} · ${league['country'] ?? ''}',
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        _teamLogo(home['logo']),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            home['name']?.toString() ?? 'Local',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -233,7 +237,8 @@ class _AppShellState extends State<AppShell> {
               _matchStatusLabel(shortStatus, elapsed),
               style: const TextStyle(color: Colors.white54, fontSize: 11),
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -328,11 +333,11 @@ class _AppShellState extends State<AppShell> {
     setState(() => selectedSection = index);
   }
 
-  void openFootballAnalyzer() {
+  void openFootballAnalyzer({Map<String, dynamic>? match}) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => const FootballScreen(),
+        builder: (_) => FootballScreen(match: match),
       ),
     );
   }
@@ -574,13 +579,54 @@ class _AppShellState extends State<AppShell> {
 }
 
 class FootballScreen extends StatefulWidget {
-  const FootballScreen({super.key});
+  final Map<String, dynamic>? match;
+
+  const FootballScreen({super.key, this.match});
 
   @override
   State<FootballScreen> createState() => _FootballScreenState();
 }
 
 class _FootballScreenState extends State<FootballScreen> {
+  @override
+  void initState() {
+    super.initState();
+
+    final match = widget.match;
+    if (match == null) return;
+
+    final fixture = match['fixture'] is Map
+        ? Map<String, dynamic>.from(match['fixture'] as Map)
+        : <String, dynamic>{};
+
+    final league = match['league'] is Map
+        ? Map<String, dynamic>.from(match['league'] as Map)
+        : <String, dynamic>{};
+
+    final teams = match['teams'] is Map
+        ? Map<String, dynamic>.from(match['teams'] as Map)
+        : <String, dynamic>{};
+
+    final home = teams['home'] is Map
+        ? Map<String, dynamic>.from(teams['home'] as Map)
+        : <String, dynamic>{};
+
+    final away = teams['away'] is Map
+        ? Map<String, dynamic>.from(teams['away'] as Map)
+        : <String, dynamic>{};
+
+    identifiers['fixture_id']!.text =
+        fixture['id']?.toString() ?? '';
+    identifiers['league_id']!.text =
+        league['id']?.toString() ?? '';
+    identifiers['season']!.text =
+        league['season']?.toString() ?? '';
+    identifiers['home_team_id']!.text =
+        home['id']?.toString() ?? '';
+    identifiers['away_team_id']!.text =
+        away['id']?.toString() ?? '';
+  }
+
   final fields = {
     'home_attack_avg': TextEditingController(text: '1.5'),
     'home_defense_avg': TextEditingController(text: '1.0'),
