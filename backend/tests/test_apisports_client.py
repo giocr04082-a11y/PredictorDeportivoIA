@@ -317,3 +317,64 @@ def test_client_classifies_other_provider_errors(monkeypatch):
         APISportsClient().get("fixtures")
 
     assert captured.value.code == "provider_error"
+
+
+
+def test_get_retries_after_server_error(monkeypatch):
+    import httpx
+    from app.services.apisports_client import APISportsClient
+
+    calls = []
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"response": [{"id": 123}]}
+
+    def fake_get(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            request = httpx.Request("GET", "https://example.com")
+            response = httpx.Response(503, request=request)
+            raise httpx.HTTPStatusError(
+                "temporary error", request=request, response=response
+            )
+        return Response()
+
+    monkeypatch.setattr("app.services.apisports_client.httpx.get", fake_get)
+    monkeypatch.setattr("app.services.apisports_client.time.sleep", lambda _: None)
+
+    client = APISportsClient()
+    result = client.get("fixtures", {"id": 123})
+
+    assert result == {"response": [{"id": 123}]}
+    assert len(calls) == 2
+
+
+def test_get_does_not_retry_client_error(monkeypatch):
+    import httpx
+    import pytest
+    from app.services.apisports_client import APISportsClient, APISportsError
+
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(1)
+        request = httpx.Request("GET", "https://example.com")
+        response = httpx.Response(403, request=request)
+        raise httpx.HTTPStatusError(
+            "forbidden", request=request, response=response
+        )
+
+    monkeypatch.setattr("app.services.apisports_client.httpx.get", fake_get)
+
+    client = APISportsClient()
+
+    with pytest.raises(APISportsError):
+        client.get("fixtures", {"id": 456})
+
+    assert len(calls) == 1

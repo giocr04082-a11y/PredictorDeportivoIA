@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from app.engines.football.markets.player_markets import (
     extract_player_market_stats,
 )
@@ -27,7 +29,13 @@ def _validate_parameters(league_id, season, team_id, last):
         raise ValueError("La temporada no es válida.")
 
 
-def _build_history(player_id, team_id, matches):
+def _build_history(
+    player_id,
+    team_id,
+    matches,
+    collection_complete=True,
+    failed_fixture_count=0,
+):
     total_shots_matches = sum(
         match["total_shots"] is not None for match in matches
     )
@@ -44,6 +52,8 @@ def _build_history(player_id, team_id, matches):
             "total_shots_matches": total_shots_matches,
             "shots_on_target_matches": shots_on_target_matches,
             "minimum_matches": MINIMUM_MATCHES,
+            "collection_complete": collection_complete,
+            "failed_fixture_count": failed_fixture_count,
             "total_shots_sufficient": (
                 total_shots_matches >= MINIMUM_MATCHES
             ),
@@ -102,6 +112,34 @@ def collect_players_match_history(
         raise ValueError("La lista de partidos recibida no es válida.")
 
     seen_fixtures = set()
+    collection_complete = True
+    failed_fixture_count = 0
+
+    # API-Football no garantiza aquí el orden cronológico.
+    # Ordenamos por fecha descendente para identificar primero
+    # las apariciones más recientes y verificables.
+    def fixture_date_key(fixture):
+        if not isinstance(fixture, dict):
+            return (0, 0.0)
+
+        value = fixture.get("date")
+        if not isinstance(value, str):
+            return (0, 0.0)
+
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return (1, parsed.timestamp())
+        except (ValueError, OverflowError, OSError):
+            return (0, 0.0)
+
+    # Descarta entradas malformadas antes de ordenar.
+    fixtures = [
+        fixture for fixture in fixtures
+        if isinstance(fixture, dict)
+    ]
+    fixtures = sorted(fixtures, key=fixture_date_key, reverse=True)
 
     for fixture in fixtures:
         if not isinstance(fixture, dict):
@@ -119,8 +157,23 @@ def collect_players_match_history(
 
         seen_fixtures.add(fixture_id)
 
-        payload = data_service.get_fixture_players(fixture_id)
-        player_stats = extract_player_market_stats(payload)
+        try:
+            payload = data_service.get_fixture_players(fixture_id)
+
+            # Una respuesta sin jugadores es válida si response es una lista.
+            # Una estructura inválida no permite confirmar el historial.
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(payload.get("response"), list)
+            ):
+                raise ValueError("Respuesta de jugadores malformada")
+
+            player_stats = extract_player_market_stats(payload)
+        except Exception:
+            # Un fallo del proveedor invalida la integridad del historial.
+            collection_complete = False
+            failed_fixture_count += 1
+            break
 
         candidates_by_player = {
             player_id: [] for player_id in unique_player_ids
@@ -161,14 +214,34 @@ def collect_players_match_history(
         ):
             break
 
-    return {
-        player_id: _build_history(
+    histories = {}
+
+    for player_id in unique_player_ids:
+        player_matches = matches_by_player[player_id]
+
+        # Un fallo posterior no invalida las 10 apariciones recientes
+        # que este jugador ya reunió antes de llegar a ese fallo.
+        player_has_minimum_sample = (
+            len(player_matches) >= MINIMUM_MATCHES
+        )
+
+        player_collection_complete = (
+            collection_complete or player_has_minimum_sample
+        )
+
+        player_failed_fixture_count = (
+            0 if player_has_minimum_sample else failed_fixture_count
+        )
+
+        histories[player_id] = _build_history(
             player_id,
             team_id,
-            matches_by_player[player_id],
+            player_matches,
+            collection_complete=player_collection_complete,
+            failed_fixture_count=player_failed_fixture_count,
         )
-        for player_id in unique_player_ids
-    }
+
+    return histories
 
 
 def collect_player_match_history(

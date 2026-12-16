@@ -72,6 +72,19 @@ def extract_team_market_stats(payload):
                     statistic.get("value")
                 )
 
+        # Control de coherencia: los tiros a puerta no pueden
+        # superar los tiros totales. Se conserva el total y se
+        # invalida únicamente la métrica contradictoria.
+        total_shots = values["total_shots"]
+        shots_on_target = values["shots_on_target"]
+
+        if (
+            total_shots is not None
+            and shots_on_target is not None
+            and shots_on_target > total_shots
+        ):
+            values["shots_on_target"] = None
+
         results.append(
             TeamMatchMarketStats(
                 team_id=team_id,

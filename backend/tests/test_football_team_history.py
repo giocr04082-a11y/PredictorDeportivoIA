@@ -40,7 +40,12 @@ class FakeDataService:
         assert last == 10
 
         return [
-            {"fixture_id": number, "date": f"2024-05-{number:02d}"}
+            {
+                "fixture_id": number,
+                "date": f"2024-05-{number:02d}",
+                "home_team_id": 10,
+                "away_team_id": 20,
+            }
             for number in range(1, 11)
         ]
 
@@ -174,7 +179,12 @@ def test_malformed_fixture_entries_are_skipped():
             return [
                 None,
                 "invalid",
-                {"fixture_id": 1, "date": "2024-05-01"},
+                {
+                    "fixture_id": 1,
+                    "date": "2024-05-01",
+                    "home_team_id": 10,
+                    "away_team_id": 20,
+                },
             ]
 
     result = collect_team_match_history(
@@ -189,7 +199,12 @@ def test_statistics_failure_does_not_stop_remaining_fixtures():
     class FailingStatsService(FakeDataService):
         def get_completed_fixture_ids(self, **kwargs):
             return [
-                {"fixture_id": number, "date": f"2024-05-{number:02d}"}
+                {
+                    "fixture_id": number,
+                    "date": f"2024-05-{number:02d}",
+                    "home_team_id": 10,
+                    "away_team_id": 20,
+                }
                 for number in range(1, 11)
             ]
 
@@ -205,3 +220,51 @@ def test_statistics_failure_does_not_stop_remaining_fixtures():
     assert len(result["matches"]) == 9
     assert result["evidence"]["total_shots"]["matches_available"] == 9
     assert result["evidence"]["total_shots"]["sufficient_data"] is False
+
+
+
+def test_third_team_does_not_contaminate_match_totals():
+    class ThirdTeamService(FakeDataService):
+        def get_fixture_statistics(self, fixture_id):
+            payload = make_payload()
+            payload["response"].append({
+                "team": {"id": 99},
+                "statistics": [
+                    {"type": "Total Shots", "value": 50},
+                    {"type": "Shots on Goal", "value": 30},
+                    {"type": "Corner Kicks", "value": 15},
+                    {"type": "Yellow Cards", "value": 4},
+                    {"type": "Red Cards", "value": 1},
+                ],
+            })
+            return payload
+
+    result = collect_team_match_history(
+        ThirdTeamService(), 262, 2024, 10
+    )
+
+    first = result["matches"][0]
+    assert first["total_shots"] == 12
+    assert first["match_totals"]["total_shots"] is None
+    assert first["match_totals"]["corners"] is None
+    assert result["collection_complete"] is False
+
+
+def test_history_rejects_fixture_without_real_participant_ids():
+    class MissingParticipantsService(FakeDataService):
+        def get_completed_fixture_ids(self, **kwargs):
+            return [
+                {
+                    "fixture_id": number,
+                    "date": f"2024-05-{number:02d}",
+                }
+                for number in range(1, 11)
+            ]
+
+    result = collect_team_match_history(
+        MissingParticipantsService(), 262, 2024, 10
+    )
+
+    assert result["matches"] == []
+    assert result["collection_complete"] is False
+    assert result["collection"]["invalid_fixtures_skipped"] == 10

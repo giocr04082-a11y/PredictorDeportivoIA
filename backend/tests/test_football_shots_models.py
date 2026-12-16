@@ -152,3 +152,15 @@ def test_missing_metric_does_not_affect_other_market():
 
     assert result["total_shots"]["status"] == "ok"
     assert result["shots_on_target"]["matches_available"] == 8
+
+
+
+def test_history_minutes_above_130_are_excluded():
+    history = make_history()
+    history["matches"][0]["minutes_played"] = 131
+
+    result = calculate_shots_probabilities(history, 90)
+
+    assert result["matches_available"] == 9
+    assert result["status"] == "insufficient_data"
+    assert result["probabilities"] is None

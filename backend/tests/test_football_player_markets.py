@@ -87,8 +87,25 @@ def test_invalid_player_is_ignored():
 def test_shots_on_target_cannot_exceed_total():
     payload = make_payload(shots={"total": 2, "on": 4})
 
+    result = extract_player_market_stats(payload)
+
+    assert len(result) == 1
+    assert result[0].total_shots == 2
+    assert result[0].shots_on_target is None
+
+
+def test_player_model_rejects_shots_on_target_above_total():
+    from app.schemas.football_markets import PlayerMatchMarketStats
+
     with pytest.raises(ValidationError):
-        extract_player_market_stats(payload)
+        PlayerMatchMarketStats(
+            player_id=100,
+            player_name="Player One",
+            team_id=10,
+            minutes_played=90,
+            total_shots=2,
+            shots_on_target=4,
+        )
 
 
 def test_invalid_payload_returns_empty_list():
@@ -132,3 +149,30 @@ def test_invalid_substitute_role_remains_unknown():
         make_payload(substitute="false")
     )
     assert result[0].is_substitute is None
+
+def test_duplicate_total_shots_across_statistics_groups_become_none():
+    payload = make_payload()
+    player = payload["response"][0]["players"][0]
+    player["statistics"].append({
+        "shots": {"total": 7},
+    })
+
+    result = extract_player_market_stats(payload)
+
+    assert len(result) == 1
+    assert result[0].total_shots is None
+    assert result[0].shots_on_target == 2
+
+
+def test_duplicate_shots_on_target_across_statistics_groups_become_none():
+    payload = make_payload()
+    player = payload["response"][0]["players"][0]
+    player["statistics"].append({
+        "shots": {"on": 3},
+    })
+
+    result = extract_player_market_stats(payload)
+
+    assert len(result) == 1
+    assert result[0].total_shots == 5
+    assert result[0].shots_on_target is None

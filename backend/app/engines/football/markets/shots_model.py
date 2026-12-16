@@ -39,6 +39,7 @@ def _collect_observations(matches, metric):
         if (
             not _is_finite_number(minutes)
             or minutes <= 0
+            or minutes > 130
             or isinstance(count, bool)
             or not isinstance(count, int)
             or count < 0

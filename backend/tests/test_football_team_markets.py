@@ -107,5 +107,19 @@ def test_shots_on_target_cannot_exceed_total_shots():
         }]
     }
 
+    result = extract_team_market_stats(payload)
+
+    assert len(result) == 1
+    assert result[0].total_shots == 3
+    assert result[0].shots_on_target is None
+
+
+def test_team_model_rejects_shots_on_target_above_total():
+    from app.schemas.football_markets import TeamMatchMarketStats
+
     with pytest.raises(ValidationError):
-        extract_team_market_stats(payload)
+        TeamMatchMarketStats(
+            team_id=10,
+            total_shots=3,
+            shots_on_target=5,
+        )

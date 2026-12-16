@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+const String backendBaseUrl = 'http://127.0.0.1:8000';
+
 void main() => runApp(const PredictorApp());
 
 class PredictorApp extends StatelessWidget {
@@ -14,12 +16,559 @@ class PredictorApp extends StatelessWidget {
       title: 'Predictor Deportivo IA',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.green,
+          seedColor: const Color(0xFFD6AD60),
           brightness: Brightness.dark,
+        ).copyWith(
+          primary: const Color(0xFFD6AD60),
+          secondary: const Color(0xFF3976B9),
+          surface: const Color(0xFF102139),
+        ),
+        scaffoldBackgroundColor: const Color(0xFF081426),
+        cardTheme: CardThemeData(
+          color: const Color(0xFF102139),
+          elevation: 2,
+          margin: const EdgeInsets.symmetric(vertical: 7),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+        ),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFF081426),
+          foregroundColor: Colors.white,
+          centerTitle: true,
         ),
         useMaterial3: true,
       ),
-      home: const FootballScreen(),
+      home: const AppShell(),
+    );
+  }
+}
+
+
+class AppShell extends StatefulWidget {
+  const AppShell({super.key});
+
+  @override
+  State<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends State<AppShell> {
+  int selectedSection = 0;
+  int selectedSport = 0;
+
+  bool _loadingMatches = false;
+  String? _matchesError;
+  List<dynamic> _footballMatches = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFootballMatches();
+  }
+
+  String _todayDate() {
+    final now = DateTime.now();
+    return "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+  }
+
+  Future<void> _loadFootballMatches() async {
+    setState(() {
+      _loadingMatches = true;
+      _matchesError = null;
+    });
+
+    try {
+      final uri = Uri.parse(
+        '$backendBaseUrl/api/v1/football/matches?date=${_todayDate()}',
+      );
+      final response = await http.get(uri).timeout(
+        const Duration(seconds: 30),
+      );
+
+      if (response.statusCode != 200) {
+        throw Exception('Error HTTP ${response.statusCode}');
+      }
+
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['response'] is! List) {
+        throw Exception('Respuesta inesperada del servidor');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _footballMatches = data['response'] as List<dynamic>;
+        _loadingMatches = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _matchesError = e.toString();
+        _loadingMatches = false;
+      });
+    }
+  }
+
+  String _matchStatusLabel(String code, dynamic elapsed) {
+    final minute = elapsed == null ? '' : ' · $elapsed’';
+    if (code == 'LIVE' || code == '1H' || code == '2H' || code == 'ET' || code == 'P') {
+      return 'EN VIVO$minute';
+    }
+    if (code == 'HT' || code == 'BT') return 'DESCANSO';
+    if (code == 'FT' || code == 'AET' || code == 'PEN') return 'FINALIZADO';
+    if (code == 'NS' || code == 'TBD') return 'POR COMENZAR';
+    if (code == 'PST') return 'POSPUESTO';
+    if (code == 'CANC') return 'CANCELADO';
+    if (code == 'SUSP') return 'SUSPENDIDO';
+    if (code == 'INT') return 'INTERRUMPIDO';
+    if (code == 'ABD') return 'ABANDONADO';
+    if (code == 'AWD') return 'RESUELTO POR DECISIÓN';
+    if (code == 'WO') return 'INCOMPARECENCIA';
+    return code.isEmpty ? 'ESTADO NO DISPONIBLE' : code;
+  }
+
+  Widget _teamLogo(dynamic url) {
+    final logo = url?.toString() ?? '';
+
+    if (!logo.startsWith('https://')) {
+      return const Icon(
+        Icons.shield_outlined,
+        size: 30,
+        color: Colors.white38,
+      );
+    }
+
+    return Image.network(
+      logo,
+      width: 30,
+      height: 30,
+      fit: BoxFit.contain,
+      errorBuilder: (context, error, stackTrace) {
+        return const Icon(
+          Icons.shield_outlined,
+          size: 30,
+          color: Colors.white38,
+        );
+      },
+    );
+  }
+
+  Widget _footballMatchCard(dynamic match) {
+    final m = match is Map ? match : <dynamic, dynamic>{};
+    final fixture = m['fixture'] is Map ? m['fixture'] as Map : {};
+    final league = m['league'] is Map ? m['league'] as Map : {};
+    final teams = m['teams'] is Map ? m['teams'] as Map : {};
+    final goals = m['goals'] is Map ? m['goals'] as Map : {};
+    final home = teams['home'] is Map ? teams['home'] as Map : {};
+    final away = teams['away'] is Map ? teams['away'] as Map : {};
+    final status = fixture['status'] is Map ? fixture['status'] as Map : {};
+    final elapsed = status['elapsed'];
+    final shortStatus = status['short']?.toString() ?? '';
+    final date = fixture['date']?.toString() ?? '';
+    final localDate = DateTime.tryParse(date)?.toLocal();
+    final time = localDate == null
+        ? 'Hora pendiente'
+        : '${localDate.hour.toString().padLeft(2, '0')}:${localDate.minute.toString().padLeft(2, '0')}';
+    final homeGoals = goals['home'];
+    final awayGoals = goals['away'];
+    final played = homeGoals != null && awayGoals != null;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${league['name'] ?? 'Competición'} · ${league['country'] ?? ''}',
+              style: const TextStyle(color: Colors.white60, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      _teamLogo(home['logo']),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          home['name']?.toString() ?? 'Local',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(
+                  played ? '$homeGoals - $awayGoals' : time,
+                  style: const TextStyle(
+                    color: Color(0xFFD6AD60),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 17,
+                  ),
+                ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          away['name']?.toString() ?? 'Visitante',
+                          textAlign: TextAlign.end,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      _teamLogo(away['logo']),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _matchStatusLabel(shortStatus, elapsed),
+              style: const TextStyle(color: Colors.white54, fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget footballMatchesSection() {
+    if (_loadingMatches) {
+      return const Padding(
+        padding: EdgeInsets.all(28),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_matchesError != null) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              Text('No se pudieron cargar los partidos: $_matchesError'),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _loadFootballMatches,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Reintentar'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_footballMatches.isEmpty) {
+      return const Card(
+        child: Padding(
+          padding: EdgeInsets.all(18),
+          child: Text('No hay partidos de fútbol disponibles para hoy.'),
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        for (final match in _footballMatches) _footballMatchCard(match),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: _loadFootballMatches,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Actualizar partidos'),
+          ),
+        ),
+        OutlinedButton.icon(
+          onPressed: openFootballAnalyzer,
+          icon: const Icon(Icons.psychology),
+          label: const Text('Analizar un partido'),
+        ),
+      ],
+    );
+  }
+
+
+  final List<String> sports = [
+    'Todos',
+    'Fútbol',
+    'NFL',
+    'Baloncesto',
+    'Béisbol',
+    'Tenis',
+  ];
+
+  final List<IconData> sportIcons = [
+    Icons.public,
+    Icons.sports_soccer,
+    Icons.sports_football,
+    Icons.sports_basketball,
+    Icons.sports_baseball,
+    Icons.sports_tennis,
+  ];
+
+  final List<String> sections = [
+    'Partidos',
+    'Ligas',
+    'Favoritos',
+    'Centro IA',
+    'Historial',
+    'Ajustes',
+  ];
+
+  void openSection(int index) {
+    Navigator.pop(context);
+    setState(() => selectedSection = index);
+  }
+
+  void openFootballAnalyzer() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const FootballScreen(),
+      ),
+    );
+  }
+
+  Widget sportCard(int index) {
+    final name = sports[index];
+    final isFootball = index == 1;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  sportIcons[index],
+                  color: const Color(0xFFD6AD60),
+                  size: 27,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    name,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              isFootball
+                  ? 'Consulta el módulo de análisis y predicción de fútbol.'
+                  : 'Sección preparada para integrar partidos, estadísticas y modelos de este deporte.',
+              style: const TextStyle(color: Colors.white70),
+            ),
+            if (isFootball) ...[
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: openFootballAnalyzer,
+                  icon: const Icon(Icons.analytics),
+                  label: const Text('ABRIR ANALIZADOR DE FÚTBOL'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget matchesPage() {
+    final indexes = selectedSport == 0
+        ? [1, 2, 3, 4, 5]
+        : [selectedSport];
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text(
+          'PARTIDOS DEL DÍA',
+          style: TextStyle(
+            fontSize: 23,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 5),
+        const Text(
+          'Centro deportivo de análisis y estadísticas',
+          style: TextStyle(color: Colors.white60),
+        ),
+        const SizedBox(height: 18),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: List.generate(sports.length, (index) {
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  avatar: Icon(sportIcons[index], size: 17),
+                  label: Text(sports[index]),
+                  selected: selectedSport == index,
+                  onSelected: (_) {
+                    setState(() => selectedSport = index);
+                  },
+                ),
+              );
+            }),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (selectedSport == 0)
+          Card(
+            color: const Color(0xFF172B45),
+            child: const Padding(
+              padding: EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline, color: Color(0xFFD6AD60)),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Vista general de los deportes. Los partidos reales de fútbol ya están conectados.',
+                      style: TextStyle(color: Colors.white70),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (selectedSport == 0 || selectedSport == 1)
+          footballMatchesSection(),
+        for (final index in indexes)
+          if (index != 1) sportCard(index),
+      ],
+    );
+  }
+
+  Widget sectionPage() {
+    final icons = [
+      Icons.calendar_today,
+      Icons.emoji_events,
+      Icons.star,
+      Icons.psychology,
+      Icons.history,
+      Icons.settings,
+    ];
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icons[selectedSection],
+              size: 58,
+              color: const Color(0xFFD6AD60),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              sections[selectedSection].toUpperCase(),
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Sección creada. Su funcionalidad se integrará en las siguientes etapas del frontend.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white60),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'PREDICTOR DEPORTIVO IA',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            letterSpacing: 0.5,
+          ),
+        ),
+        leading: Builder(
+          builder: (context) => IconButton(
+            icon: const Icon(Icons.menu),
+            onPressed: () => Scaffold.of(context).openDrawer(),
+          ),
+        ),
+      ),
+      drawer: NavigationDrawer(
+        selectedIndex: selectedSection,
+        onDestinationSelected: openSection,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(28, 24, 16, 16),
+            child: Text(
+              'MENÚ PRINCIPAL',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Color(0xFFD6AD60),
+              ),
+            ),
+          ),
+          for (int i = 0; i < sections.length; i++)
+            NavigationDrawerDestination(
+              icon: Icon([
+                Icons.calendar_today,
+                Icons.emoji_events,
+                Icons.star,
+                Icons.psychology,
+                Icons.history,
+                Icons.settings,
+              ][i]),
+              label: Text(sections[i]),
+            ),
+        ],
+      ),
+      body: selectedSection == 0 ? matchesPage() : sectionPage(),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: selectedSection < 4 ? selectedSection : 3,
+        onDestinationSelected: (index) {
+          setState(() => selectedSection = index);
+        },
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.sports),
+            label: 'Partidos',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.emoji_events),
+            label: 'Ligas',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.star),
+            label: 'Favoritos',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.psychology),
+            label: 'Centro IA',
+          ),
+        ],
+      ),
     );
   }
 }
@@ -143,7 +692,7 @@ class _FootballScreenState extends State<FootballScreen> {
 
       final response = await http
           .post(
-            Uri.parse('http://127.0.0.1:8000/api/v1/football/predict'),
+            Uri.parse('$backendBaseUrl/api/v1/football/predict'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode(body),
           )
@@ -254,6 +803,29 @@ class _FootballScreenState extends State<FootballScreen> {
     }
 
     if (value is Map) {
+      if (label.toLowerCase() == 'probabilities') {
+        return Padding(
+          padding: const EdgeInsets.only(left: 8, top: 5, bottom: 5),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: value.entries.map((entry) {
+              final metricLabel =
+                  entry.key.toString().replaceAll('_plus', '+');
+              final raw = entry.value;
+
+              if (raw is num &&
+                  raw.isFinite &&
+                  raw >= 0 &&
+                  raw <= 1) {
+                return probability(metricLabel, raw);
+              }
+
+              return _valueRow(metricLabel, 'Sin datos');
+            }).toList(),
+          ),
+        );
+      }
+
       if (value.isEmpty) {
         return _valueRow(_formatLabel(label), 'Sin datos disponibles');
       }
@@ -319,6 +891,333 @@ class _FootballScreenState extends State<FootballScreen> {
     }
 
     return _valueRow(_formatLabel(label), value);
+  }
+
+
+  Widget _playerShotsSection(dynamic data) {
+    if (data is! Map || data.isEmpty) {
+      return _dataCard('Mercados individuales', data);
+    }
+
+    final children = <Widget>[];
+
+    for (final side in ['home', 'away']) {
+      final players = data[side];
+
+      children.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 5),
+          child: Text(
+            side == 'home' ? 'EQUIPO LOCAL' : 'EQUIPO VISITANTE',
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              color: Color(0xFFD6AD60),
+              letterSpacing: 1,
+            ),
+          ),
+        ),
+      );
+
+      if (players is! List || players.isEmpty) {
+        children.add(
+          _valueRow('Jugadores', 'Sin registros disponibles'),
+        );
+        continue;
+      }
+
+      for (final player in players) {
+        if (player is! Map) {
+          continue;
+        }
+
+        final name = player['player_name']?.toString() ??
+            'Jugador sin nombre';
+        final status = player['status']?.toString() ??
+            'unknown';
+        final markets = player['markets'];
+
+        final playerChildren = <Widget>[
+          _valueRow('Estado general', _formatLabel(status), bold: true),
+        ];
+
+        if (player['reason'] != null) {
+          playerChildren.add(
+            _valueRow('Motivo', player['reason']),
+          );
+        }
+
+        if (player['expected_minutes'] != null) {
+          playerChildren.add(
+            _valueRow(
+              'Minutos esperados',
+              player['expected_minutes'],
+              bold: true,
+            ),
+          );
+        }
+
+        if (player['expected_minutes_source'] != null) {
+          playerChildren.add(
+            _valueRow(
+              'Fuente de minutos',
+              _formatLabel(
+                player['expected_minutes_source'].toString(),
+              ),
+            ),
+          );
+        }
+
+        if (player['expected_minutes_matches_used'] != null) {
+          playerChildren.add(
+            _valueRow(
+              'Partidos usados para minutos',
+              player['expected_minutes_matches_used'],
+            ),
+          );
+        }
+
+        if (player['evidence'] != null) {
+          playerChildren.add(
+            _renderData(
+              player['evidence'],
+              label: 'Evidencia del historial',
+            ),
+          );
+        }
+
+        playerChildren.add(const Divider(height: 22));
+
+        if (markets is Map) {
+          playerChildren.add(
+            _playerShotMarketCard(
+              'TIROS TOTALES',
+              markets['total_shots'],
+            ),
+          );
+
+          playerChildren.add(
+            _playerShotMarketCard(
+              'TIROS A PUERTA',
+              markets['shots_on_target'],
+            ),
+          );
+        } else {
+          playerChildren.add(
+            const Text(
+              'No hay mercados calculables para este jugador.',
+              style: TextStyle(color: Colors.grey),
+            ),
+          );
+        }
+
+        children.add(
+          Card(
+            margin: const EdgeInsets.symmetric(vertical: 6),
+            child: Padding(
+              padding: const EdgeInsets.all(13),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  if (player['player_id'] != null)
+                    _valueRow('ID', player['player_id']),
+                  ...playerChildren,
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: children,
+    );
+  }
+
+  Widget _playerShotMarketCard(String title, dynamic market) {
+    if (market is! Map) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Color(0xFFD6AD60),
+              ),
+            ),
+            const SizedBox(height: 5),
+            const Text(
+              'Sin datos suficientes para calcular este mercado.',
+              style: TextStyle(color: Colors.grey),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final status = market['status']?.toString() ?? 'unknown';
+    final probabilities = market['probabilities'];
+    final evidence = market['evidence'];
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 7, bottom: 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              color: Color(0xFFD6AD60),
+            ),
+          ),
+          _valueRow('Estado', _formatLabel(status), bold: true),
+          if (probabilities is Map) ...[
+            const SizedBox(height: 4),
+            for (final threshold in ['1+', '2+', '3+'])
+              if (probabilities.containsKey(threshold))
+                probability(
+                  'Probabilidad ${threshold}',
+                  probabilities[threshold],
+                ),
+          ] else
+            const Text(
+              'Probabilidades no disponibles.',
+              style: TextStyle(color: Colors.grey),
+            ),
+          if (evidence != null)
+            _renderData(
+              evidence,
+              label: 'Evidencia del mercado',
+            ),
+          const Divider(height: 18),
+        ],
+      ),
+    );
+  }
+
+  Widget _formationsSection(dynamic analysis) {
+    final tactics = analysis is Map ? analysis['tactics'] : null;
+
+    if (tactics is! Map) {
+      return _dataCard(
+        'Formaciones',
+        {
+          'status': 'unavailable',
+          'reason': 'No hay información táctica disponible.',
+        },
+      );
+    }
+
+    return _dataCard(
+      'Formaciones registradas',
+      {
+        'local': tactics['home_formation'] ?? 'Sin datos',
+        'visitante': tactics['away_formation'] ?? 'Sin datos',
+      },
+    );
+  }
+
+  Widget _overUnderSection(dynamic data) {
+    final children = <Widget>[];
+
+    if (data is Map && data.isNotEmpty) {
+      for (final entry in data.entries) {
+        final line = entry.value;
+
+        children.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Línea ${entry.key} goles',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                if (line is Map) ...[
+                  _validProbabilityRow('Más de ${entry.key}', line['over']),
+                  _validProbabilityRow('Menos de ${entry.key}', line['under']),
+                ] else ...[
+                  _valueRow('Más de ${entry.key}', 'Sin datos'),
+                  _valueRow('Menos de ${entry.key}', 'Sin datos'),
+                ],
+              ],
+            ),
+          ),
+        );
+      }
+    }
+
+    if (children.isEmpty) {
+      children.add(_valueRow('Mercado', 'Sin datos disponibles'));
+    }
+
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 7),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Más/Menos goles',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            const Divider(),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _bothTeamsScoreSection(dynamic data) {
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 7),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Ambos equipos anotan',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            const Divider(),
+            if (data is Map) ...[
+              _validProbabilityRow('Sí', data['yes']),
+              _validProbabilityRow('No', data['no']),
+            ] else ...[
+              _valueRow('Sí', 'Sin datos'),
+              _valueRow('No', 'Sin datos'),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _validProbabilityRow(String label, dynamic value) {
+    if (value is num &&
+        value.isFinite &&
+        value >= 0 &&
+        value <= 1) {
+      return probability(label, value);
+    }
+
+    return _valueRow(label, 'Sin datos');
   }
 
   Widget _dataCard(String title, dynamic data) {
@@ -516,6 +1415,10 @@ class _FootballScreenState extends State<FootballScreen> {
                 ),
               ),
 
+            _sectionTitle('Mercados de goles'),
+            _overUnderSection(result!['over_under']),
+            _bothTeamsScoreSection(result!['both_teams_score']),
+
             _sectionTitle('Mercados colectivos por equipo'),
             _dataCard(
               'Tarjetas, córners y tiros',
@@ -523,10 +1426,10 @@ class _FootballScreenState extends State<FootballScreen> {
             ),
 
             _sectionTitle('Mercados individuales de jugadores'),
-            _dataCard(
-              'Tiros y tiros a puerta: líneas 1+, 2+ y 3+',
-              result!['player_shots_markets'],
-            ),
+            _playerShotsSection(result!['player_shots_markets']),
+
+            _sectionTitle('Formaciones oficiales'),
+            _formationsSection(result!['analysis']),
 
             _sectionTitle('Análisis de equipos y jugadores'),
             _dataCard(

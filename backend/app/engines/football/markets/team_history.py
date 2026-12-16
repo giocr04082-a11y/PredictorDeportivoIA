@@ -1,3 +1,4 @@
+import time
 """Historial verificable de mercados colectivos por equipo."""
 
 from app.engines.football.markets.team_markets import extract_team_market_stats
@@ -36,15 +37,24 @@ def collect_team_match_history(
     _validate_integer(team_id, "El ID del equipo")
     _validate_integer(last, "La cantidad de partidos")
 
-    fixtures = data_service.get_completed_fixture_ids(
-        league_id=league_id,
-        season=season,
-        team_id=team_id,
-        last=last,
-    )
+    collection_complete = True
+    try:
+        fixtures = data_service.get_completed_fixture_ids(
+            league_id=league_id,
+            season=season,
+            team_id=team_id,
+            last=last,
+        )
+    except Exception:
+        fixtures = []
+        collection_complete = False
 
     if not isinstance(fixtures, list):
         fixtures = []
+        collection_complete = False
+
+    if not fixtures:
+        collection_complete = False
 
     matches = []
     seen_fixture_ids = set()
@@ -55,6 +65,7 @@ def collect_team_match_history(
     for fixture in fixtures:
         if not isinstance(fixture, dict):
             invalid_fixtures_skipped += 1
+            collection_complete = False
             continue
 
         fixture_id = fixture.get("fixture_id")
@@ -64,32 +75,96 @@ def collect_team_match_history(
             or fixture_id <= 0
         ):
             invalid_fixtures_skipped += 1
+            collection_complete = False
             continue
 
         if fixture_id in seen_fixture_ids:
             duplicate_fixtures_skipped += 1
             continue
 
-        seen_fixture_ids.add(fixture_id)
+        home_id = fixture.get("home_team_id")
+        away_id = fixture.get("away_team_id")
 
-        try:
-            payload = data_service.get_fixture_statistics(fixture_id)
-            rows = _extract_rows(payload)
-        except Exception:
-            statistics_failures += 1
+        valid_home_id = (
+            isinstance(home_id, int)
+            and not isinstance(home_id, bool)
+            and home_id > 0
+        )
+        valid_away_id = (
+            isinstance(away_id, int)
+            and not isinstance(away_id, bool)
+            and away_id > 0
+        )
+
+        if (
+            not valid_home_id
+            or not valid_away_id
+            or home_id == away_id
+            or team_id not in (home_id, away_id)
+        ):
+            invalid_fixtures_skipped += 1
+            collection_complete = False
             continue
 
-        own_rows = [row for row in rows if row.team_id == team_id]
+        seen_fixture_ids.add(fixture_id)
+        opponent_id = away_id if team_id == home_id else home_id
+
+        rows = []
+        own_rows = []
+        had_exception = False
+
+        # Reintentar únicamente errores o respuestas sin datos utilizables.
+        for attempt in range(3):
+            try:
+                payload = data_service.get_fixture_statistics(fixture_id)
+                rows = _extract_rows(payload)
+                own_rows = [
+                    row for row in rows
+                    if row.team_id == team_id
+                ]
+            except Exception:
+                had_exception = True
+                rows = []
+                own_rows = []
+
+            if len(own_rows) == 1:
+                break
+
+            # Las filas duplicadas son ambiguas: no se deben aceptar.
+            if len(own_rows) > 1:
+                break
+
+            if attempt < 2:
+                time.sleep(0.05 * (attempt + 1))
+
         if len(own_rows) != 1:
+            if had_exception:
+                statistics_failures += 1
+            collection_complete = False
             continue
 
         own = own_rows[0]
-        opponents = [row for row in rows if row.team_id != team_id]
-        opponent = opponents[0] if len(opponents) == 1 else None
+
+        opponent_rows = [
+            row for row in rows
+            if row.team_id == opponent_id
+        ]
+
+        # Para calcular totales deben existir exactamente dos filas:
+        # una del equipo consultado y otra de su rival real.
+        opponent = (
+            opponent_rows[0]
+            if len(rows) == 2 and len(opponent_rows) == 1
+            else None
+        )
+
+        if opponent is None:
+            collection_complete = False
 
         match = {
             "fixture_id": fixture_id,
             "date": fixture.get("date"),
+            "referee": fixture.get("referee"),
         }
 
         for metric in METRICS:
@@ -153,6 +228,7 @@ def collect_team_match_history(
         "team_id": team_id,
         "matches": matches,
         "evidence": evidence,
+        "collection_complete": collection_complete,
         "collection": {
             "fixtures_received": len(fixtures),
             "fixtures_processed": len(matches),

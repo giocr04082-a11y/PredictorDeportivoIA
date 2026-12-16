@@ -5,11 +5,13 @@ from app.api.v1.football import (
     _add_fixture_lineup_players,
     _add_player_injuries,
     _extract_player_injuries,
+    _build_referee_card_analysis,
 )
 from app.schemas.football import (
     FootballAnalysisContext,
     PlayerAvailabilityContext,
     PlayerContext,
+    TacticalContext,
 )
 
 
@@ -27,6 +29,8 @@ class FakeFootballDataService:
             {
                 "fixture_id": number,
                 "date": f"2024-05-{number:02d}",
+                "home_team_id": 10,
+                "away_team_id": 20,
             }
             for number in range(1, 11)
         ]
@@ -275,6 +279,18 @@ def test_prediction_endpoint_loads_fixture_lineups_automatically(monkeypatch):
         FakeFootballDataService,
     )
 
+    def official_lineups(self, fixture_id):
+        payload = _sample_lineup()
+        payload["response"][0]["formation"] = "4-3-3"
+        payload["response"][1]["formation"] = "4-4-2"
+        return payload
+
+    monkeypatch.setattr(
+        FakeFootballDataService,
+        "get_fixture_lineups",
+        official_lineups,
+    )
+
     response = client.post(
         "/api/v1/football/predict",
         json={
@@ -295,6 +311,13 @@ def test_prediction_endpoint_loads_fixture_lineups_automatically(monkeypatch):
     assert response.status_code == 200, response.text
 
     data = response.json()
+
+    # Las formaciones oficiales deben llegar hasta la respuesta del predictor.
+    tactics = data["analysis"]["tactics"]
+    assert tactics["home_formation"] == "4-3-3"
+    assert tactics["away_formation"] == "4-4-2"
+    assert data["analysis"]["probabilities_adjusted"] is False
+
     players = data["player_shots_markets"]["home"]
     players_by_id = {player["player_id"]: player for player in players}
 
@@ -522,3 +545,232 @@ def test_prediction_endpoint_returns_structured_plan_restriction(
     detail = response.json()["detail"]
     assert detail["code"] == "plan_restricted"
     assert "Free plans" in detail["message"]
+
+
+
+class FakeRefereeDataService:
+    def __init__(self, teams):
+        self.teams = teams
+
+    def get_fixture_details(self, fixture_id):
+        return {
+            "response": [{
+                "fixture": {
+                    "id": fixture_id,
+                    "date": "2024-05-20T18:00:00+00:00",
+                    "referee": "Test Referee",
+                },
+                "league": {"id": 39, "season": 2024},
+                "teams": self.teams,
+            }]
+        }
+
+    def get_referee_fixture_ids(self, **kwargs):
+        return []
+
+    def get_fixture_statistics(self, fixture_id):
+        return {"response": []}
+
+
+def _referee_test_request():
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        fixture_id=123,
+        home_team_id=10,
+        away_team_id=20,
+        league_id=None,
+        season=None,
+    )
+
+
+def test_referee_fixture_team_identity_matches_request():
+    service = FakeRefereeDataService({
+        "home": {"id": 10},
+        "away": {"id": 20},
+    })
+
+    result = _build_referee_card_analysis(
+        service, _referee_test_request()
+    )
+
+    assert result["fixture_id"] == 123
+    assert result["referee"] == "Test Referee"
+    assert result["status"] == "insufficient_data"
+    assert result["probabilities_adjusted"] is False
+
+
+def test_referee_fixture_rejects_mismatched_team_ids():
+    service = FakeRefereeDataService({
+        "home": {"id": 99},
+        "away": {"id": 20},
+    })
+
+    result = _build_referee_card_analysis(
+        service, _referee_test_request()
+    )
+
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "fixture_teams_mismatch"
+    assert result["referee"] is None
+    assert result["matches"] == []
+
+
+def test_referee_fixture_rejects_swapped_team_ids():
+    service = FakeRefereeDataService({
+        "home": {"id": 20},
+        "away": {"id": 10},
+    })
+
+    result = _build_referee_card_analysis(
+        service, _referee_test_request()
+    )
+
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "fixture_teams_mismatch"
+
+
+def test_referee_fixture_rejects_missing_team_metadata():
+    service = FakeRefereeDataService({
+        "home": {"id": 10},
+    })
+
+    result = _build_referee_card_analysis(
+        service, _referee_test_request()
+    )
+
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "fixture_teams_unavailable"
+
+
+def test_referee_fixture_rejects_invalid_team_ids():
+    service = FakeRefereeDataService({
+        "home": {"id": True},
+        "away": {"id": 20},
+    })
+
+    result = _build_referee_card_analysis(
+        service, _referee_test_request()
+    )
+
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "fixture_team_ids_invalid"
+
+
+def test_prediction_endpoint_rejects_incomplete_player_history(monkeypatch):
+    monkeypatch.setattr(
+        "app.api.v1.football.FootballDataService",
+        FakeFootballDataService,
+    )
+
+    def incomplete_history(**kwargs):
+        return {
+            "evidence": {
+                "collection_complete": False,
+                "failed_fixture_count": 1,
+                "appearances": 9,
+            }
+        }
+
+    monkeypatch.setattr(
+        "app.api.v1.football.collect_player_match_history",
+        incomplete_history,
+    )
+
+    response = client.post(
+        "/api/v1/football/predict",
+        json={
+            "home_attack_avg": 1.5,
+            "home_defense_avg": 1.0,
+            "away_attack_avg": 1.2,
+            "away_defense_avg": 1.1,
+            "league_home_avg": 1.4,
+            "league_away_avg": 1.1,
+            "league_id": 39,
+            "season": 2024,
+            "home_team_id": 10,
+            "away_team_id": 20,
+            "analysis": {
+                "home_players": [
+                    {
+                        "player_id": 500,
+                        "player_name": "Player One",
+                        "expected_minutes": 75,
+                        "availability": {
+                            "status": "available",
+                            "source": "test_manual",
+                            "updated_at": "2026-12-10T00:00:00+00:00",
+                            "confirmed": True,
+                        },
+                    }
+                ]
+            },
+        },
+    )
+
+    assert response.status_code == 200, response.text
+
+    data = response.json()
+    players = data["player_shots_markets"]["home"]
+
+    assert len(players) == 1
+
+    player = players[0]
+
+    assert player["player_id"] == 500
+    assert player["status"] == "history_incomplete"
+    assert player["evidence"]["collection_complete"] is False
+    assert player["evidence"]["failed_fixture_count"] == 1
+    assert player["markets"] is None
+
+def test_lineups_register_valid_official_formations():
+    payload = _sample_lineup()
+    payload["response"][0]["formation"] = "4-3-3"
+    payload["response"][1]["formation"] = "4-4-2"
+
+    context = _add_fixture_lineup_players(payload=payload, context=None,
+                                          home_team_id=10, away_team_id=20)
+
+    assert context.home_tactics.formation == "4-3-3"
+    assert context.home_tactics.players_per_line == [4, 3, 3]
+    assert context.away_tactics.formation == "4-4-2"
+    assert context.away_tactics.players_per_line == [4, 4, 2]
+
+
+def test_lineups_ignore_invalid_official_formations():
+    payload = _sample_lineup()
+    payload["response"][0]["formation"] = "4-3-2"
+    payload["response"][1]["formation"] = "formation desconocida"
+
+    context = _add_fixture_lineup_players(None, payload, 10, 20)
+
+    assert context.home_tactics is None
+    assert context.away_tactics is None
+
+
+def test_lineups_preserve_manual_tactical_context():
+    payload = _sample_lineup()
+    payload["response"][0]["formation"] = "4-3-3"
+    payload["response"][1]["formation"] = "4-4-2"
+
+    manual_tactics = TacticalContext(
+        formation="3-5-2",
+        players_per_line=[3, 5, 2],
+        heatmap_positions=[(50.0, 50.0)],
+    )
+    context = FootballAnalysisContext(home_tactics=manual_tactics)
+
+    context = _add_fixture_lineup_players(context, payload, 10, 20)
+
+    assert context.home_tactics.formation == "3-5-2"
+    assert context.home_tactics.players_per_line == [3, 5, 2]
+    assert context.home_tactics.heatmap_positions == [(50.0, 50.0)]
+    assert context.away_tactics.formation == "4-4-2"
+
+
+def test_lineups_ignore_missing_official_formation():
+    payload = _sample_lineup()
+
+    context = _add_fixture_lineup_players(None, payload, 10, 20)
+
+    assert context.home_tactics is None
+    assert context.away_tactics is None

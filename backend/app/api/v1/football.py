@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from app.schemas.football import (
@@ -9,8 +9,10 @@ from app.schemas.football import (
     PlayerContext,
     RecentMatchContext,
     TeamContext,
+    TacticalContext,
 )
 from app.services.football_analysis import analyze_football_context
+from app.engines.football.tactical.formations import analyze_formation
 from app.engines.football.context_adjustments import (
     adjust_expected_goals_with_context,
 )
@@ -21,6 +23,7 @@ from app.engines.football.markets.player_history import (
     collect_players_match_history,
 )
 from app.engines.football.markets.team_history import collect_team_match_history
+from app.engines.football.markets.referee_history import collect_referee_card_history
 from app.engines.football.markets.team_market_model import (
     calculate_team_metric_probabilities,
     calculate_match_total_probabilities,
@@ -546,6 +549,21 @@ def _build_player_shots_markets(data_service, context, request):
                 )
 
             history = history_cache[cache_key]
+
+            evidence = history.get("evidence") or {}
+            if evidence.get("collection_complete") is False:
+                result[side].append({
+                    **base,
+                    "status": "history_incomplete",
+                    "reason": (
+                        "No se calcularon probabilidades porque falló "
+                        "la consulta de uno o más partidos del historial."
+                    ),
+                    "evidence": evidence,
+                    "markets": None,
+                })
+                continue
+
             minutes_estimate = estimate_expected_minutes(
                 history=history,
                 lineup_role=player.lineup_role,
@@ -576,6 +594,165 @@ def _build_player_shots_markets(data_service, context, request):
             })
 
     return result
+
+
+def _build_referee_card_analysis(data_service, request):
+    """Recupera el historial verificable del árbitro del fixture solicitado."""
+    unavailable = {
+        "status": "unavailable",
+        "reason": None,
+        "referee": None,
+        "average_total_cards": None,
+        "recent_average": None,
+        "previous_average": None,
+        "recent_trend": "insufficient_data",
+        "evidence": {
+            "matches_available": 0,
+            "minimum_matches": 10,
+            "sufficient_data": False,
+        },
+        "matches": [],
+        "probabilities_adjusted": False,
+    }
+
+    if request.fixture_id is None:
+        unavailable["reason"] = "fixture_id_required"
+        return unavailable
+
+    get_details = getattr(data_service, "get_fixture_details", None)
+    if not callable(get_details):
+        unavailable["reason"] = "fixture_details_unavailable"
+        return unavailable
+
+    try:
+        payload = get_details(request.fixture_id)
+    except Exception:
+        unavailable["reason"] = "fixture_details_request_failed"
+        return unavailable
+
+    if not isinstance(payload, dict):
+        unavailable["reason"] = "invalid_fixture_response"
+        return unavailable
+
+    response = payload.get("response")
+    if not isinstance(response, list) or len(response) != 1:
+        unavailable["reason"] = "fixture_not_found_or_ambiguous"
+        return unavailable
+
+    item = response[0]
+    if not isinstance(item, dict):
+        unavailable["reason"] = "invalid_fixture_response"
+        return unavailable
+
+    fixture = item.get("fixture")
+    league = item.get("league")
+    if not isinstance(fixture, dict) or not isinstance(league, dict):
+        unavailable["reason"] = "fixture_metadata_incomplete"
+        return unavailable
+
+    fixture_id = fixture.get("id")
+    if (
+        isinstance(fixture_id, bool)
+        or not isinstance(fixture_id, int)
+        or fixture_id != request.fixture_id
+    ):
+        unavailable["reason"] = "fixture_id_mismatch"
+        return unavailable
+
+    teams = item.get("teams")
+    if not isinstance(teams, dict):
+        unavailable["reason"] = "fixture_teams_unavailable"
+        return unavailable
+
+    home = teams.get("home")
+    away = teams.get("away")
+    if not isinstance(home, dict) or not isinstance(away, dict):
+        unavailable["reason"] = "fixture_teams_unavailable"
+        return unavailable
+
+    fixture_home_id = home.get("id")
+    fixture_away_id = away.get("id")
+
+    if (
+        isinstance(fixture_home_id, bool)
+        or not isinstance(fixture_home_id, int)
+        or fixture_home_id <= 0
+        or isinstance(fixture_away_id, bool)
+        or not isinstance(fixture_away_id, int)
+        or fixture_away_id <= 0
+    ):
+        unavailable["reason"] = "fixture_team_ids_invalid"
+        return unavailable
+
+    if (
+        fixture_home_id != request.home_team_id
+        or fixture_away_id != request.away_team_id
+    ):
+        unavailable["reason"] = "fixture_teams_mismatch"
+        return unavailable
+
+    referee = fixture.get("referee")
+    fixture_date = fixture.get("date")
+    league_id = league.get("id")
+    season = league.get("season")
+
+    if not isinstance(referee, str) or not referee.strip():
+        unavailable["reason"] = "referee_unavailable"
+        return unavailable
+
+    if not isinstance(fixture_date, str):
+        unavailable["reason"] = "fixture_date_unavailable"
+        return unavailable
+
+    try:
+        parsed_date = datetime.fromisoformat(
+            fixture_date.replace("Z", "+00:00")
+        )
+        before_date = parsed_date.date().isoformat()
+    except ValueError:
+        unavailable["reason"] = "invalid_fixture_date"
+        return unavailable
+
+    if (
+        isinstance(league_id, bool)
+        or not isinstance(league_id, int)
+        or league_id <= 0
+        or isinstance(season, bool)
+        or not isinstance(season, int)
+        or season < 2000
+    ):
+        unavailable["reason"] = "fixture_league_metadata_unavailable"
+        return unavailable
+
+    if request.league_id is not None and request.league_id != league_id:
+        unavailable["reason"] = "fixture_league_mismatch"
+        return unavailable
+
+    if request.season is not None and request.season != season:
+        unavailable["reason"] = "fixture_season_mismatch"
+        return unavailable
+
+    get_history = getattr(data_service, "get_referee_fixture_ids", None)
+    get_statistics = getattr(data_service, "get_fixture_statistics", None)
+    if not callable(get_history) or not callable(get_statistics):
+        unavailable["reason"] = "referee_history_service_unavailable"
+        return unavailable
+
+    result = collect_referee_card_history(
+        data_service=data_service,
+        league_id=league_id,
+        season=season,
+        referee=referee,
+        before_date=before_date,
+        last=20,
+    )
+    result["fixture_id"] = request.fixture_id
+    result["fixture_date"] = fixture_date
+    result["league_id"] = league_id
+    result["season"] = season
+    result["probabilities_adjusted"] = False
+    return result
+
 
 def _build_team_markets(data_service, request):
     """Construye mercados colectivos independientes por equipo y totales."""
@@ -622,6 +799,8 @@ def _build_team_markets(data_service, request):
 
         histories[side] = history
 
+        # Cada mercado se evalúa con sus propias observaciones válidas.
+        # La completitud global no invalida métricas que sí tienen muestra.
         team_results[side] = {
             "team_id": team_id,
             "markets": {
@@ -632,9 +811,10 @@ def _build_team_markets(data_service, request):
             },
         }
 
+    # Los totales usan la evidencia válida conservada por fixture.
     total_markets = {
         metric: calculate_match_total_probabilities(
-            [histories["home"], histories["away"]],
+            list(histories.values()),
             metric,
         )
         for metric in metrics
@@ -685,6 +865,50 @@ def _add_fixture_lineup_players(
         ]
         if len(rows) != 1:
             continue
+
+        # Registrar únicamente la formación oficial válida del proveedor.
+        # Una formación manual existente tiene prioridad.
+        tactics_field = (
+            "home_tactics" if field == "home_players" else "away_tactics"
+        )
+        current_tactics = getattr(context, tactics_field)
+        official_formation = rows[0].get("formation")
+
+        if (
+            isinstance(official_formation, str)
+            and official_formation.strip()
+            and (
+                current_tactics is None
+                or current_tactics.formation is None
+            )
+        ):
+            try:
+                formation_lines = [
+                    int(value)
+                    for value in official_formation.strip().split("-")
+                ]
+                formation_data = analyze_formation(
+                    official_formation,
+                    formation_lines,
+                )
+            except (TypeError, ValueError):
+                formation_data = None
+
+            if formation_data is not None:
+                context_tactics = current_tactics
+                setattr(
+                    context,
+                    tactics_field,
+                    TacticalContext(
+                        formation=formation_data["formation"],
+                        players_per_line=formation_data["players_per_line"],
+                        heatmap_positions=(
+                            context_tactics.heatmap_positions
+                            if context_tactics is not None
+                            else None
+                        ),
+                    ),
+                )
 
         players = getattr(context, field)
         for group, lineup_role in (
@@ -943,7 +1167,12 @@ def predict_football(request: FootballPredictionRequest):
                 analysis_context,
                 request,
             ),
-            "team_markets": _build_team_markets(data_service, request),
+            "team_markets": {
+                **_build_team_markets(data_service, request),
+                "referee_card_analysis": _build_referee_card_analysis(
+                    data_service, request
+                ),
+            },
         }
 
     except APISportsError as error:
@@ -969,3 +1198,111 @@ def predict_football(request: FootballPredictionRequest):
             status_code=400,
             detail=str(error),
         )
+
+
+# Consultas de catálogo para la pantalla de partidos.
+def _run_catalog_request(method_name, **kwargs):
+    data_service = FootballDataService()
+
+    try:
+        method = getattr(data_service, method_name)
+        return method(**kwargs)
+
+    except APISportsError as error:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": error.code,
+                "message": (
+                    "No se pudieron recuperar datos de API-Football: "
+                    f"{error}"
+                ),
+            },
+        )
+
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudieron recuperar datos de API-Football: {error}",
+        )
+
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
+@router.get("/countries")
+def get_football_countries(name: str | None = None):
+    return _run_catalog_request("get_countries", name=name)
+
+
+@router.get("/leagues")
+def get_football_leagues(
+    country: str | None = None,
+    season: int | None = Query(default=None, ge=2000),
+    league_id: int | None = Query(default=None, gt=0),
+):
+    return _run_catalog_request(
+        "get_leagues",
+        country=country,
+        season=season,
+        league_id=league_id,
+    )
+
+
+@router.get("/seasons")
+def get_football_seasons():
+    return _run_catalog_request("get_available_seasons")
+
+
+@router.get("/teams")
+def get_football_teams(
+    league_id: int = Query(..., gt=0),
+    season: int = Query(..., ge=2000),
+):
+    return _run_catalog_request(
+        "get_teams",
+        league_id=league_id,
+        season=season,
+    )
+
+
+@router.get("/standings")
+def get_football_standings(
+    league_id: int = Query(..., gt=0),
+    season: int = Query(..., ge=2000),
+):
+    return _run_catalog_request(
+        "get_standings",
+        league_id=league_id,
+        season=season,
+    )
+
+
+@router.get("/matches")
+def get_football_matches(
+    date: str | None = None,
+    league_id: int | None = Query(default=None, gt=0),
+    season: int | None = Query(default=None, ge=2000),
+    team_id: int | None = Query(default=None, gt=0),
+    status: str | None = None,
+):
+    if (league_id is None) != (season is None):
+        raise HTTPException(
+            status_code=400,
+            detail="Liga y temporada deben proporcionarse juntas.",
+        )
+
+    if date is None and league_id is None and team_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Se requiere fecha, liga con temporada o equipo.",
+        )
+
+    return _run_catalog_request(
+        "get_matches",
+        date=date,
+        league_id=league_id,
+        season=season,
+        team_id=team_id,
+        status=status,
+    )

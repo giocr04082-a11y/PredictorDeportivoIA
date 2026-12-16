@@ -272,3 +272,104 @@ def test_multiple_players_share_grouped_history(monkeypatch):
     assert calls[0]["last"] == 30
     assert calls[0]["team_id"] == 10
     assert set(calls[0]["player_ids"]) == {500, 501}
+
+
+def test_incomplete_history_never_generates_shot_probabilities(monkeypatch):
+    history = make_history()
+    history["evidence"]["collection_complete"] = False
+    history["evidence"]["failed_fixture_count"] = 1
+
+    monkeypatch.setattr(
+        "app.api.v1.football.collect_player_match_history",
+        lambda **kwargs: history,
+    )
+
+    def unexpected_calculation(*args, **kwargs):
+        raise AssertionError(
+            "No deben calcularse probabilidades con historial incompleto."
+        )
+
+    monkeypatch.setattr(
+        "app.api.v1.football.calculate_player_shots_markets",
+        unexpected_calculation,
+    )
+
+    result = _build_player_shots_markets(
+        object(),
+        make_context(make_player()),
+        make_request(),
+    )
+
+    player = result["home"][0]
+    assert player["status"] == "history_incomplete"
+    assert player["markets"] is None
+    assert player["evidence"]["collection_complete"] is False
+    assert player["evidence"]["failed_fixture_count"] == 1
+    assert "falló" in player["reason"]
+
+
+
+def test_grouped_incomplete_history_blocks_probabilities_for_all_players(
+    monkeypatch,
+):
+    calls = []
+
+    def grouped_collector(**kwargs):
+        calls.append(kwargs)
+        result = {}
+
+        for player_id in kwargs["player_ids"]:
+            history = make_history()
+            history["player_id"] = player_id
+            history["team_id"] = kwargs["team_id"]
+            history["evidence"]["collection_complete"] = False
+            history["evidence"]["failed_fixture_count"] = 1
+            result[player_id] = history
+
+        return result
+
+    def unexpected_individual_call(**kwargs):
+        raise AssertionError(
+            "No debe utilizarse el recolector individual."
+        )
+
+    def unexpected_calculation(*args, **kwargs):
+        raise AssertionError(
+            "No deben calcularse probabilidades con historial incompleto."
+        )
+
+    monkeypatch.setattr(
+        "app.api.v1.football.collect_players_match_history",
+        grouped_collector,
+    )
+    monkeypatch.setattr(
+        "app.api.v1.football.collect_player_match_history",
+        unexpected_individual_call,
+    )
+    monkeypatch.setattr(
+        "app.api.v1.football.calculate_player_shots_markets",
+        unexpected_calculation,
+    )
+
+    context = make_context(make_player(player_id=500))
+    context.home_players.append(make_player(player_id=501))
+
+    result = _build_player_shots_markets(
+        object(),
+        context,
+        make_request(),
+    )
+
+    players = result["home"]
+
+    assert len(players) == 2
+    assert {player["player_id"] for player in players} == {500, 501}
+
+    for player in players:
+        assert player["status"] == "history_incomplete"
+        assert player["markets"] is None
+        assert player["evidence"]["collection_complete"] is False
+        assert player["evidence"]["failed_fixture_count"] == 1
+
+    assert len(calls) == 1
+    assert set(calls[0]["player_ids"]) == {500, 501}

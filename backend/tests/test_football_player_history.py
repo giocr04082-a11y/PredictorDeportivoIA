@@ -240,7 +240,7 @@ def test_history_stops_after_ten_valid_appearances():
     )
 
     assert result["evidence"]["appearances"] == 10
-    assert service.requested == list(range(1, 11))
+    assert service.requested == list(range(15, 5, -1))
 
 
 def test_grouped_history_waits_for_every_player_to_reach_ten_appearances():
@@ -267,9 +267,9 @@ def test_grouped_history_waits_for_every_player_to_reach_ten_appearances():
         service, 39, 2024, 10, [100, 101], last=30
     )
 
-    assert result[100]["evidence"]["appearances"] == 12
+    assert result[100]["evidence"]["appearances"] == 10
     assert result[101]["evidence"]["appearances"] == 10
-    assert service.requested == list(range(1, 13))
+    assert service.requested == list(range(12, 2, -1))
 
 
 def test_rejects_history_limit_above_thirty():
@@ -279,3 +279,221 @@ def test_rejects_history_limit_above_thirty():
         collect_player_match_history(
             service, 39, 2024, 10, 100, last=31
         )
+
+
+
+def test_provider_error_marks_history_incomplete_and_stops_collection():
+    class FailingDataService(FakeDataService):
+        def get_fixture_players(self, fixture_id):
+            self.requested.append(fixture_id)
+            if fixture_id == 102:
+                raise RuntimeError("provider unavailable")
+            return self.payloads.get(fixture_id, {})
+
+    service = FailingDataService(
+        [
+            {"fixture_id": 101, "date": "2024-05-10"},
+            {"fixture_id": 102, "date": "2024-05-05"},
+            {"fixture_id": 103, "date": "2024-05-01"},
+        ],
+        {101: make_payload(), 103: make_payload()},
+    )
+
+    result = collect_player_match_history(
+        service, 39, 2024, 10, 100, last=3
+    )
+
+    assert len(result["matches"]) == 1
+    assert result["evidence"]["collection_complete"] is False
+    assert result["evidence"]["failed_fixture_count"] == 1
+    assert service.requested == [101, 102]
+
+
+def test_successful_history_is_marked_complete():
+    service = FakeDataService(
+        [{"fixture_id": 101, "date": "2024-05-10"}],
+        {101: make_payload()},
+    )
+
+    result = collect_player_match_history(
+        service, 39, 2024, 10, 100
+    )
+
+    assert result["evidence"]["collection_complete"] is True
+    assert result["evidence"]["failed_fixture_count"] == 0
+
+
+
+@pytest.mark.parametrize(
+    "invalid_payload",
+    [
+        None,
+        {},
+        {"response": None},
+        {"response": {}},
+    ],
+)
+def test_malformed_provider_response_marks_history_incomplete(
+    invalid_payload,
+):
+    service = FakeDataService(
+        [{"fixture_id": 101, "date": "2024-05-10"}],
+        {101: invalid_payload},
+    )
+
+    result = collect_player_match_history(
+        service, 39, 2024, 10, 100, last=1
+    )
+
+    assert result["matches"] == []
+    assert result["evidence"]["collection_complete"] is False
+    assert result["evidence"]["failed_fixture_count"] == 1
+    assert service.requested == [101]
+
+
+def test_empty_valid_provider_response_keeps_history_complete():
+    service = FakeDataService(
+        [{"fixture_id": 101, "date": "2024-05-10"}],
+        {101: {"response": []}},
+    )
+
+    result = collect_player_match_history(
+        service, 39, 2024, 10, 100, last=1
+    )
+
+    assert result["matches"] == []
+    assert result["evidence"]["collection_complete"] is True
+    assert result["evidence"]["failed_fixture_count"] == 0
+
+
+
+def test_grouped_history_marks_all_players_incomplete_on_provider_error():
+    class FailingDataService(FakeDataService):
+        def get_fixture_players(self, fixture_id):
+            self.requested.append(fixture_id)
+            if fixture_id == 102:
+                return {"response": None}
+            return self.payloads.get(fixture_id, {})
+
+    first_payload = make_payload(player_id=100)
+    second_player = make_payload(player_id=101)
+    first_payload["response"][0]["players"].append(
+        second_player["response"][0]["players"][0]
+    )
+
+    service = FailingDataService(
+        [
+            {"fixture_id": 101, "date": "2024-05-10"},
+            {"fixture_id": 102, "date": "2024-05-05"},
+            {"fixture_id": 103, "date": "2024-05-01"},
+        ],
+        {101: first_payload},
+    )
+
+    result = collect_players_match_history(
+        service, 39, 2024, 10, [100, 101], last=3
+    )
+
+    assert set(result) == {100, 101}
+
+    for player_id in (100, 101):
+        history = result[player_id]
+        assert len(history["matches"]) == 1
+        assert history["evidence"]["collection_complete"] is False
+        assert history["evidence"]["failed_fixture_count"] == 1
+
+    assert service.requested == [101, 102]
+
+
+
+
+def test_grouped_history_keeps_integrity_independent_after_provider_error():
+    class FailingDataService(FakeDataService):
+        def get_fixture_players(self, fixture_id):
+            self.requested.append(fixture_id)
+            if fixture_id == 11:
+                return {"response": None}
+            return self.payloads.get(fixture_id, {})
+
+    fixtures = [
+        {
+            "fixture_id": index,
+            "date": f"2024-05-{12-index:02d}",
+        }
+        for index in range(1, 12)
+    ]
+
+    payloads = {}
+
+    for index in range(1, 11):
+        first_player = make_payload(player_id=100)
+        if index <= 8:
+            second_player = make_payload(player_id=101)
+            first_player["response"][0]["players"].append(
+                second_player["response"][0]["players"][0]
+            )
+        payloads[index] = first_player
+
+    service = FailingDataService(fixtures, payloads)
+
+    result = collect_players_match_history(
+        service, 39, 2024, 10, [100, 101], last=30
+    )
+
+    first = result[100]["evidence"]
+    second = result[101]["evidence"]
+
+    assert first["appearances"] == 10
+    assert first["collection_complete"] is True
+    assert first["failed_fixture_count"] == 0
+
+    assert second["appearances"] == 8
+    assert second["collection_complete"] is False
+    assert second["failed_fixture_count"] == 1
+
+    assert service.requested == list(range(1, 12))
+
+
+def test_grouped_history_orders_fixtures_by_most_recent_date():
+    fixtures = [
+        {"fixture_id": 1, "date": "2024-05-01"},
+        {"fixture_id": 2, "date": "2024-05-03"},
+        {"fixture_id": 3, "date": "2024-05-02"},
+    ]
+
+    service = FakeDataService(
+        fixtures,
+        {
+            1: make_payload(shots=1),
+            2: make_payload(shots=2),
+            3: make_payload(shots=3),
+        },
+    )
+
+    result = collect_player_match_history(
+        service, 39, 2024, 10, 100, last=3
+    )
+
+    assert service.requested == [2, 3, 1]
+    assert [
+        match["fixture_id"] for match in result["matches"]
+    ] == [2, 3, 1]
+
+def test_extractor_rejects_shots_on_target_above_total_shots():
+    from app.engines.football.markets.player_markets import (
+        extract_player_market_stats,
+    )
+
+    payload = make_payload(
+        player_id=100,
+        team_id=10,
+        minutes=90,
+        shots=2,
+        shots_on_target=3,
+    )
+
+    result = extract_player_market_stats(payload)
+
+    assert len(result) == 1
+    assert result[0].total_shots == 2
+    assert result[0].shots_on_target is None

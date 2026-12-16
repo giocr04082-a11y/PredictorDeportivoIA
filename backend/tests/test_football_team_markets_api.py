@@ -114,3 +114,89 @@ def test_team_markets_require_league_season_and_both_teams():
 
     assert result["status"] == "history_unavailable"
     assert result["match_totals"] is None
+
+
+import pytest
+
+
+@pytest.mark.parametrize("incomplete_side", ["home", "away"])
+def test_incomplete_team_history_preserves_independent_market_evidence(
+    monkeypatch, incomplete_side
+):
+    def fake_collect(**kwargs):
+        team_id = kwargs["team_id"]
+        is_home = team_id == 10
+
+        matches = []
+        for fixture_id in range(1, 11):
+            corners = (
+                (6 if is_home else 4)
+                if fixture_id <= 8 or not is_home
+                else None
+            )
+
+            matches.append({
+                "fixture_id": fixture_id,
+                "total_shots": 12 if is_home else 8,
+                "corners": corners,
+                "match_totals": {
+                    "total_shots": 20,
+                    "corners": 10 if fixture_id <= 8 else None,
+                },
+            })
+
+        return {
+            "team_id": team_id,
+            "matches": matches,
+            "collection_complete": incomplete_side != (
+                "home" if is_home else "away"
+            ),
+        }
+
+    monkeypatch.setattr(
+        "app.api.v1.football.collect_team_match_history",
+        fake_collect,
+    )
+
+    result = _build_team_markets(
+        SimpleNamespace(
+            get_completed_fixture_ids=lambda **kwargs: [],
+            get_fixture_statistics=lambda **kwargs: {},
+        ),
+        make_request(),
+    )
+
+    home = result["home"]["markets"]
+    away = result["away"]["markets"]
+    totals = result["match_totals"]["markets"]
+
+    # Los mercados de tiros no deben bloquearse por la
+    # incompletitud global del historial.
+    assert home["total_shots"]["status"] == "ok"
+    assert away["total_shots"]["status"] == "ok"
+
+    # Cada equipo conserva su propia evidencia por métrica.
+    assert home["corners"]["status"] == "insufficient_data"
+    assert home["corners"]["evidence"]["matches_available"] == 8
+
+    assert away["corners"]["status"] == "ok"
+    assert away["corners"]["evidence"]["matches_available"] == 10
+
+    # Los totales solo aprovechan los encuentros con datos
+    # válidos de ambos equipos para esa métrica.
+    assert totals["total_shots"]["status"] == "ok"
+    assert totals["total_shots"]["evidence"]["matches_available"] == 10
+
+    assert totals["corners"]["status"] == "insufficient_data"
+    assert totals["corners"]["evidence"]["matches_available"] == 8
+
+    # La incompletitud de un equipo no debe borrar la evidencia
+    # válida del otro ni forzar history_incomplete en todos.
+    assert all(
+        market["status"] != "history_incomplete"
+        for market in home.values()
+    )
+    assert all(
+        market["status"] != "history_incomplete"
+        for market in away.values()
+    )

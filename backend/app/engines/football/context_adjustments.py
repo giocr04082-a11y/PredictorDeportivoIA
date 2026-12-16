@@ -1,47 +1,129 @@
 import math
 
+
 def _factor(items):
     if not items:
         return 1.0
-    total = sum(w for _, w in items)
-    value = math.exp(sum(math.log(r) * w for r, w in items) / total)
+
+    total = sum(weight for _, weight in items)
+    value = math.exp(
+        sum(math.log(ratio) * weight for ratio, weight in items) / total
+    )
     return max(0.90, min(1.10, value))
 
-def adjust_expected_goals_with_context(expected_goals, analysis_result,
-        home_attack_avg, home_defense_avg, away_attack_avg, away_defense_avg):
-    h, a = [], []
+
+def adjust_expected_goals_with_context(
+    expected_goals,
+    analysis_result,
+    home_attack_avg,
+    home_defense_avg,
+    away_attack_avg,
+    away_defense_avg,
+):
+    home_evidence = []
+    away_evidence = []
+    home_sources = []
+    away_sources = []
+
     teams = analysis_result or {}
-    ht, at = teams.get("home_team") or {}, teams.get("away_team") or {}
+    home_team = teams.get("home_team") or {}
+    away_team = teams.get("away_team") or {}
 
-    def add(target, stats, baseline, metric, minimum):
-        n = stats.get("matches_played") if isinstance(stats, dict) else None
-        v = stats.get(metric) if isinstance(stats, dict) else None
-        if (isinstance(n, bool) or not isinstance(n, (int, float)) or n < minimum
-            or isinstance(v, bool) or not isinstance(v, (int, float))
-            or not math.isfinite(v) or v < 0
-            or isinstance(baseline, bool) or not isinstance(baseline, (int, float))
-            or not math.isfinite(baseline) or baseline <= 0):
-            return
-        target.append((max(0.70, min(1.30, v / baseline)), n / (n + 5)))
+    def add(target, sources, recent, venue, baseline, metric):
+        def valid_item(stats, minimum):
+            if not isinstance(stats, dict):
+                return None
 
-    hr, ar = ht.get("recent_form") or {}, at.get("recent_form") or {}
-    hv, av = ht.get("home_away_stats") or {}, at.get("home_away_stats") or {}
-    add(h, hr, home_attack_avg, "goals_scored_per_match", 3)
-    add(h, ar, away_defense_avg, "goals_conceded_per_match", 3)
-    add(h, hv, home_attack_avg, "goals_scored_per_match", 5)
-    add(h, av, away_defense_avg, "goals_conceded_per_match", 5)
-    add(a, ar, away_attack_avg, "goals_scored_per_match", 3)
-    add(a, hr, home_defense_avg, "goals_conceded_per_match", 3)
-    add(a, av, away_attack_avg, "goals_scored_per_match", 5)
-    add(a, hv, home_defense_avg, "goals_conceded_per_match", 5)
+            matches = stats.get("matches_played")
+            value = stats.get(metric)
 
-    hf, af = _factor(h), _factor(a)
+            if (
+                isinstance(matches, bool)
+                or not isinstance(matches, (int, float))
+                or not math.isfinite(matches)
+                or matches < minimum
+                or isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+                or isinstance(baseline, bool)
+                or not isinstance(baseline, (int, float))
+                or not math.isfinite(baseline)
+                or baseline <= 0
+            ):
+                return None
+
+            return (
+                max(0.70, min(1.30, value / baseline)),
+                matches / (matches + 5),
+            )
+
+        # La forma reciente tiene prioridad.
+        item = valid_item(recent, 3)
+        source = "recent_form"
+
+        # Las estadísticas por condición son respaldo, no evidencia adicional.
+        if item is None:
+            item = valid_item(venue, 5)
+            source = "home_away_stats"
+
+        if item is not None:
+            target.append(item)
+            sources.append(source)
+
+    home_recent = home_team.get("recent_form") or {}
+    away_recent = away_team.get("recent_form") or {}
+    home_venue = home_team.get("home_away_stats") or {}
+    away_venue = away_team.get("home_away_stats") or {}
+
+    # Goles esperados del equipo local.
+    add(
+        home_evidence, home_sources,
+        home_recent, home_venue,
+        home_attack_avg, "goals_scored_per_match",
+    )
+    add(
+        home_evidence, home_sources,
+        away_recent, away_venue,
+        away_defense_avg, "goals_conceded_per_match",
+    )
+
+    # Goles esperados del equipo visitante.
+    add(
+        away_evidence, away_sources,
+        away_recent, away_venue,
+        away_attack_avg, "goals_scored_per_match",
+    )
+    add(
+        away_evidence, away_sources,
+        home_recent, home_venue,
+        home_defense_avg, "goals_conceded_per_match",
+    )
+
+    home_factor = _factor(home_evidence)
+    away_factor = _factor(away_evidence)
+
     result = dict(expected_goals)
-    result["home_expected_goals"] *= hf
-    result["away_expected_goals"] *= af
-    applied = bool(h or a) and (not math.isclose(hf, 1.0) or not math.isclose(af, 1.0))
-    return {"expected_goals": result, "details": {
-        "applied": applied, "home_factor": hf, "away_factor": af,
-        "max_change_percent": 10, "minimum_recent_matches": 3,
-        "minimum_venue_matches": 5, "home_evidence_count": len(h),
-        "away_evidence_count": len(a)}}
+    result["home_expected_goals"] *= home_factor
+    result["away_expected_goals"] *= away_factor
+
+    applied = bool(home_evidence or away_evidence) and (
+        not math.isclose(home_factor, 1.0)
+        or not math.isclose(away_factor, 1.0)
+    )
+
+    return {
+        "expected_goals": result,
+        "details": {
+            "applied": applied,
+            "home_factor": home_factor,
+            "away_factor": away_factor,
+            "max_change_percent": 10,
+            "minimum_recent_matches": 3,
+            "minimum_venue_matches": 5,
+            "home_evidence_count": len(home_evidence),
+            "away_evidence_count": len(away_evidence),
+            "home_evidence_sources": home_sources,
+            "away_evidence_sources": away_sources,
+        },
+    }

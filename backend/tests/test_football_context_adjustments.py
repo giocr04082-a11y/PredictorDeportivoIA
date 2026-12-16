@@ -89,3 +89,46 @@ def test_adjustments_never_exceed_ten_percent():
     assert 0.90 <= details["away_factor"] <= 1.10
     assert result["expected_goals"]["home_expected_goals"] <= 1.5 * 1.10
     assert result["expected_goals"]["away_expected_goals"] <= 1.1 * 1.10
+
+def test_recent_form_has_priority_over_venue_stats():
+    context = {
+        "home_team": {
+            "recent_form": {
+                "matches_played": 5,
+                "goals_scored_per_match": 2.5,
+            },
+            "home_away_stats": {
+                "matches_played": 8,
+                "goals_scored_per_match": 0.2,
+            },
+        }
+    }
+
+    result = adjust(context)
+
+    assert result["details"]["home_evidence_count"] == 1
+    assert result["details"]["home_evidence_sources"] == ["recent_form"]
+    assert result["expected_goals"]["home_expected_goals"] > 1.5
+
+
+def test_venue_stats_are_fallback_when_recent_sample_is_insufficient():
+    context = {
+        "home_team": {
+            "recent_form": {
+                "matches_played": 2,
+                "goals_scored_per_match": 5.0,
+            },
+            "home_away_stats": {
+                "matches_played": 8,
+                "goals_scored_per_match": 2.4,
+            },
+        }
+    }
+
+    result = adjust(context)
+
+    assert result["details"]["home_evidence_count"] == 1
+    assert result["details"]["home_evidence_sources"] == [
+        "home_away_stats"
+    ]
+    assert result["expected_goals"]["home_expected_goals"] > 1.5

@@ -26,6 +26,11 @@ class APISportsClient:
     MAX_CACHE_ENTRIES = 500
 
     CACHE_TTL = {
+        "countries": 86400,
+        "leagues": 21600,
+        "leagues/seasons": 86400,
+        "teams": 21600,
+        "standings": 900,
         "fixtures": 300,
         "fixtures/statistics": 86400,
         "fixtures/players": 86400,
@@ -117,33 +122,49 @@ class APISportsClient:
 
         url = f"{self.base_url}/{normalized_endpoint}"
 
-        try:
-            response = httpx.get(
-                url,
-                headers=self.headers,
-                params=params,
-                timeout=20.0,
-            )
-            response.raise_for_status()
-            data = response.json()
+        max_attempts = 3
+        data = None
 
-        except httpx.HTTPStatusError as exc:
-            raise APISportsError(
-                "http_error",
-                f"Error HTTP de API-Football: {exc.response.status_code}",
-            ) from None
+        for attempt in range(max_attempts):
+            try:
+                response = httpx.get(
+                    url,
+                    headers=self.headers,
+                    params=params,
+                    timeout=20.0,
+                )
+                response.raise_for_status()
+                data = response.json()
+                break
 
-        except httpx.RequestError as exc:
-            raise APISportsError(
-                "connection_error",
-                f"Error de conexión: {type(exc).__name__}: {exc}",
-            ) from None
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+                retryable = status_code == 429 or status_code >= 500
 
-        except ValueError:
-            raise APISportsError(
-                "invalid_response",
-                "API-Football devolvió una respuesta JSON inválida",
-            ) from None
+                if retryable and attempt < max_attempts - 1:
+                    time.sleep(0.4 * (attempt + 1))
+                    continue
+
+                raise APISportsError(
+                    "http_error",
+                    f"Error HTTP de API-Football: {status_code}",
+                ) from None
+
+            except httpx.RequestError as exc:
+                if attempt < max_attempts - 1:
+                    time.sleep(0.4 * (attempt + 1))
+                    continue
+
+                raise APISportsError(
+                    "connection_error",
+                    f"Error de conexión: {type(exc).__name__}: {exc}",
+                ) from None
+
+            except ValueError:
+                raise APISportsError(
+                    "invalid_response",
+                    "API-Football devolvió una respuesta JSON inválida",
+                ) from None
 
         if not isinstance(data, dict):
             raise APISportsError(
@@ -169,7 +190,10 @@ class APISportsClient:
                 f"API-Football informó errores: {provider_errors}",
             )
 
-        if ttl > 0:
+        if ttl > 0 and not (
+            normalized_endpoint == "fixtures/statistics"
+            and not data.get("response")
+        ):
             self._store_cache(cache_key, data, ttl)
 
         return data
