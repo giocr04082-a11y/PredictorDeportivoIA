@@ -28,6 +28,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/frontend/pubspec.yaml" /tmp/predictor_app/pubspec.yaml
           rm -rf /tmp/predictor_app/lib
           cp -R "$GITHUB_WORKSPACE/frontend/lib" /tmp/predictor_app/lib
+          rm -rf /tmp/predictor_app/test
 
       - name: Configurar conexión con el backend
         run: |
