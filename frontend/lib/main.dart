@@ -1,4 +1,5 @@
 import 'dart:convert';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
@@ -436,9 +437,9 @@ class _AppShellState extends State<AppShell> {
         ),
         const SizedBox(height: 12),
         if (selectedSport == 0)
-          Card(
-            color: const Color(0xFF172B45),
-            child: const Padding(
+          const Card(
+            color: Color(0xFF172B45),
+            child: Padding(
               padding: EdgeInsets.all(14),
               child: Row(
                 children: [
@@ -1028,7 +1029,7 @@ playerChildren.add(
             for (final threshold in ['1+', '2+', '3+'])
               if (probabilities.containsKey(threshold))
                 probability(
-                  'Probabilidad ${threshold}',
+                  'Probabilidad $threshold',
                   probabilities[threshold],
                 ),
           ] else

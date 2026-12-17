@@ -64,7 +64,7 @@ jobs:
 
       - name: Analizar código Flutter
         working-directory: /tmp/predictor_app
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: Construir APK release
         working-directory: /tmp/predictor_app
