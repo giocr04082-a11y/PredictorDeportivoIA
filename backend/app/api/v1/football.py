@@ -52,6 +52,19 @@ router = APIRouter(
 )
 
 
+class ESPNFootballPredictionRequest(BaseModel):
+    league_slug: str = Field(min_length=2, max_length=40)
+    event_id: StrictInt = Field(gt=0)
+    home_team_id: StrictInt = Field(gt=0)
+    away_team_id: StrictInt = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_teams(self):
+        if self.home_team_id == self.away_team_id:
+            raise ValueError("Los equipos local y visitante deben ser diferentes.")
+        return self
+
+
 class FootballPredictionRequest(BaseModel):
     home_attack_avg: float = Field(ge=0, le=10)
     home_defense_avg: float = Field(ge=0, le=10)
@@ -1201,6 +1214,128 @@ def predict_football(request: FootballPredictionRequest):
         )
 
 
+@router.post("/predict/espn")
+def predict_football_espn(request: ESPNFootballPredictionRequest):
+    """Predicción automática basada exclusivamente en historial ESPN verificable."""
+    try:
+        service = ESPNDataService()
+        competitors = service.get_event_competitors(
+            request.league_slug, request.event_id
+        )
+        if (
+            competitors["home"]["id"] != request.home_team_id
+            or competitors["away"]["id"] != request.away_team_id
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Los equipos enviados no coinciden con el partido registrado por ESPN.",
+            )
+
+        summary = service.get_match_summary(request.league_slug, request.event_id)
+        header = summary.get("header") or {}
+        competitions = header.get("competitions") or []
+        status = (((competitions[0] if competitions else {}).get("status") or {}).get("type") or {}).get("state")
+        if status in {"in", "post"}:
+            raise HTTPException(
+                status_code=409,
+                detail="El partido ya comenzó o terminó; no se genera una predicción previa.",
+            )
+        event_date = ((competitions[0] if competitions else {}).get("date") or datetime.now(timezone.utc).date().isoformat())
+        cutoff = str(event_date)[:10]
+
+        home_history = service.get_team_history(
+            request.league_slug, request.home_team_id, cutoff, limit=10
+        )
+        away_history = service.get_team_history(
+            request.league_slug, request.away_team_id, cutoff, limit=10
+        )
+        home_matches = home_history.get("matches", [])
+        away_matches = away_history.get("matches", [])
+        if len(home_matches) < 10 or len(away_matches) < 10:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "insufficient_verified_history",
+                    "message": "ESPN no proporciona diez partidos históricos verificables para ambos equipos. No se calcularon probabilidades.",
+                    "evidence": {
+                        "home_matches": len(home_matches),
+                        "away_matches": len(away_matches),
+                        "minimum_matches": 10,
+                    },
+                },
+            )
+
+        def average(rows, key):
+            values = [row[key] for row in rows if isinstance(row.get(key), int) and row[key] >= 0]
+            return sum(values) / len(values) if values else None
+
+        home_attack = average(home_matches, "team_goals")
+        home_defense = average(home_matches, "opponent_goals")
+        away_attack = average(away_matches, "team_goals")
+        away_defense = average(away_matches, "opponent_goals")
+        reference_values = [
+            row["team_goals"] for row in home_matches + away_matches
+            if isinstance(row.get("team_goals"), int) and row["team_goals"] >= 0
+        ]
+        league_reference = sum(reference_values) / len(reference_values) if reference_values else None
+        if any(value is None for value in (home_attack, home_defense, away_attack, away_defense, league_reference)) or league_reference <= 0:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "insufficient_goal_data", "message": "El historial ESPN no contiene datos suficientes de goles para calcular el modelo."},
+            )
+
+        expected = calculate_expected_goals(
+            home_attack, home_defense, away_attack, away_defense,
+            league_reference, league_reference,
+        )
+        home_markets = {
+            metric: calculate_team_metric_probabilities(home_history, metric)
+            for metric in ("total_shots", "shots_on_target", "corners", "yellow_cards", "red_cards", "total_cards")
+        }
+        away_markets = {
+            metric: calculate_team_metric_probabilities(away_history, metric)
+            for metric in ("total_shots", "shots_on_target", "corners", "yellow_cards", "red_cards", "total_cards")
+        }
+        total_markets = {
+            metric: calculate_match_total_probabilities([home_history, away_history], metric)
+            for metric in ("total_shots", "shots_on_target", "corners", "yellow_cards", "red_cards", "total_cards")
+        }
+        return {
+            "sport": "football",
+            "provider": "ESPN",
+            "expected_goals": expected,
+            "match_probabilities": calculate_match_probabilities(expected["home_expected_goals"], expected["away_expected_goals"]),
+            "over_under": calculate_over_under(expected["home_expected_goals"], expected["away_expected_goals"]),
+            "both_teams_score": calculate_both_teams_score(expected["home_expected_goals"], expected["away_expected_goals"]),
+            "most_likely_scores": get_most_likely_scores(expected["home_expected_goals"], expected["away_expected_goals"]),
+            "analysis": {
+                "context_received": True,
+                "probabilities_adjusted": False,
+                "data_source": "ESPN",
+                "goal_model_evidence": {
+                    "home_matches": len(home_matches), "away_matches": len(away_matches),
+                    "minimum_matches": 10, "sufficient_data": True,
+                    "league_reference_average": round(league_reference, 4),
+                    "reference_method": "media combinada de goles anotados en los últimos diez partidos de ambos equipos; no es una media oficial de toda la liga",
+                },
+            },
+            "team_markets": {
+                "status": "partial_data", "home": {"team_id": request.home_team_id, "markets": home_markets},
+                "away": {"team_id": request.away_team_id, "markets": away_markets},
+                "match_totals": {"markets": total_markets},
+                "referee_card_analysis": {"status": "unavailable", "reason": "ESPN no proporcionó un historial verificable del árbitro para este encuentro.", "probabilities_adjusted": False},
+            },
+            "player_shots_markets": {"home": [], "away": [], "status": "unavailable", "reason": "No se generaron mercados de jugador porque el historial individual ESPN aún no está completo y verificado."},
+            "evidence": {"provider": "ESPN", "league": request.league_slug, "event_id": request.event_id, "home_history": home_history.get("collection"), "away_history": away_history.get("collection")},
+        }
+    except HTTPException:
+        raise
+    except ESPNDataError as error:
+        raise HTTPException(status_code=502, detail={"code": "espn_error", "message": str(error)})
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
 # Consultas de catálogo para la pantalla de partidos.
 def _run_catalog_request(method_name, **kwargs):
     data_service = FootballDataService()
@@ -1287,6 +1422,7 @@ def get_football_matches(
     team_id: int | None = Query(default=None, gt=0),
     status: str | None = None,
     source: str = "apisports",
+    league_slug: str | None = None,
 ):
     source = source.strip().lower()
 
@@ -1298,24 +1434,17 @@ def get_football_matches(
 
     if source == "espn":
         if date is None:
-            raise HTTPException(
-                status_code=400,
-                detail="ESPN requiere una fecha en formato YYYY-MM-DD.",
-            )
-        if league_id is not None or season is not None or team_id is not None or status is not None:
-            raise HTTPException(
-                status_code=400,
-                detail="La consulta ESPN solo admite el parámetro date.",
-            )
+            raise HTTPException(status_code=400, detail="ESPN requiere una fecha YYYY-MM-DD.")
+        if league_id is not None or season is not None:
+            raise HTTPException(status_code=400, detail="Usa league_slug para seleccionar una competición ESPN.")
         try:
-            return ESPNDataService().get_matches(date)
+            return ESPNDataService().get_matches(
+                date, league_slug=league_slug, status=status, team_id=team_id
+            )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error))
         except ESPNDataError as error:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "espn_error", "message": str(error)},
-            )
+            raise HTTPException(status_code=502, detail={"code": "espn_error", "message": str(error)})
 
     if (league_id is None) != (season is None):
         raise HTTPException(

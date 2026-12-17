@@ -588,93 +588,57 @@ class FootballScreen extends StatefulWidget {
 }
 
 class _FootballScreenState extends State<FootballScreen> {
-  bool get isEspnMatch =>
-      widget.match?['provider']?.toString().toLowerCase() == 'espn';
-
-  @override
-  void initState() {
-    super.initState();
-
-    final match = widget.match;
-    if (match == null || isEspnMatch) return;
-
-    final fixture = match['fixture'] is Map
-        ? Map<String, dynamic>.from(match['fixture'] as Map)
-        : <String, dynamic>{};
-
-    final league = match['league'] is Map
-        ? Map<String, dynamic>.from(match['league'] as Map)
-        : <String, dynamic>{};
-
-    final teams = match['teams'] is Map
-        ? Map<String, dynamic>.from(match['teams'] as Map)
-        : <String, dynamic>{};
-
-    final home = teams['home'] is Map
-        ? Map<String, dynamic>.from(teams['home'] as Map)
-        : <String, dynamic>{};
-
-    final away = teams['away'] is Map
-        ? Map<String, dynamic>.from(teams['away'] as Map)
-        : <String, dynamic>{};
-
-    identifiers['fixture_id']!.text =
-        fixture['id']?.toString() ?? '';
-    identifiers['league_id']!.text =
-        league['id']?.toString() ?? '';
-    identifiers['season']!.text =
-        league['season']?.toString() ?? '';
-    identifiers['home_team_id']!.text =
-        home['id']?.toString() ?? '';
-    identifiers['away_team_id']!.text =
-        away['id']?.toString() ?? '';
-  }
-
-  final fields = {
-    'home_attack_avg': TextEditingController(text: '1.5'),
-    'home_defense_avg': TextEditingController(text: '1.0'),
-    'away_attack_avg': TextEditingController(text: '1.2'),
-    'away_defense_avg': TextEditingController(text: '1.1'),
-    'league_home_avg': TextEditingController(text: '1.4'),
-    'league_away_avg': TextEditingController(text: '1.1'),
-  };
-
-  final identifiers = {
-    'league_id': TextEditingController(),
-    'season': TextEditingController(),
-    'home_team_id': TextEditingController(),
-    'away_team_id': TextEditingController(),
-    'fixture_id': TextEditingController(),
-  };
-
   bool loading = false;
   String? error;
   Map<String, dynamic>? result;
 
-  int? optionalInt(String key) {
-    final value = identifiers[key]!.text.trim();
-    if (value.isEmpty) return null;
-
-    final parsed = int.tryParse(value);
-    if (parsed == null || parsed <= 0) {
-      throw Exception('El campo $key debe ser un número entero positivo.');
+  @override
+  void initState() {
+    super.initState();
+    if (widget.match != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) analyze();
+      });
     }
-    return parsed;
   }
 
   Future<void> analyze() async {
-    if (isEspnMatch) {
+    final match = widget.match;
+    if (match == null) {
       setState(() {
-        loading = false;
-        result = null;
-        error = 'El análisis predictivo de este partido aún no está disponible. '
-            'Faltan estadísticas históricas verificadas de ESPN.';
+        error = 'Selecciona un partido de la lista para iniciar el análisis.';
+      });
+      return;
+    }
+
+    final fixture = match['fixture'] is Map
+        ? Map<String, dynamic>.from(match['fixture'] as Map)
+        : <String, dynamic>{};
+    final league = match['league'] is Map
+        ? Map<String, dynamic>.from(match['league'] as Map)
+        : <String, dynamic>{};
+    final teams = match['teams'] is Map
+        ? Map<String, dynamic>.from(match['teams'] as Map)
+        : <String, dynamic>{};
+    final home = teams['home'] is Map
+        ? Map<String, dynamic>.from(teams['home'] as Map)
+        : <String, dynamic>{};
+    final away = teams['away'] is Map
+        ? Map<String, dynamic>.from(teams['away'] as Map)
+        : <String, dynamic>{};
+
+    final eventId = int.tryParse(fixture['id']?.toString() ?? '');
+    final homeId = int.tryParse(home['id']?.toString() ?? '');
+    final awayId = int.tryParse(away['id']?.toString() ?? '');
+    final leagueSlug = league['slug']?.toString() ?? '';
+    if (eventId == null || homeId == null || awayId == null || leagueSlug.isEmpty) {
+      setState(() {
+        error = 'ESPN no proporcionó identificadores verificables para este partido.';
       });
       return;
     }
 
     FocusScope.of(context).unfocus();
-
     setState(() {
       loading = true;
       error = null;
@@ -682,135 +646,39 @@ class _FootballScreenState extends State<FootballScreen> {
     });
 
     try {
-      final body = <String, dynamic>{};
-
-      for (final entry in fields.entries) {
-        final value = double.tryParse(entry.value.text.trim());
-
-        if (value == null || !value.isFinite || value < 0 || value > 10) {
-          throw Exception('Los valores estadísticos deben estar entre 0 y 10.');
-        }
-        if (entry.key.startsWith('league_') && value <= 0) {
-          throw Exception('Los promedios de goles de la liga deben ser mayores que cero.');
-        }
-
-        body[entry.key] = value;
-      }
-
-      final leagueId = optionalInt('league_id');
-      final season = optionalInt('season');
-      final homeTeamId = optionalInt('home_team_id');
-      final awayTeamId = optionalInt('away_team_id');
-      final fixtureId = optionalInt('fixture_id');
-
-      if (fixtureId == null &&
-          (leagueId != null || season != null ||
-              homeTeamId != null || awayTeamId != null) &&
-          (leagueId == null || season == null ||
-              homeTeamId == null || awayTeamId == null)) {
-        throw Exception(
-          'Sin fixture_id debes introducir liga, temporada y los ID de ambos equipos.',
-        );
-      }
-
-      if ((homeTeamId == null) != (awayTeamId == null)) {
-        throw Exception('Debes introducir los dos ID de equipos.');
-      }
-
-      if (homeTeamId != null && homeTeamId == awayTeamId) {
-        throw Exception('Los equipos deben tener ID diferentes.');
-      }
-
-      if ((leagueId == null) != (season == null)) {
-        throw Exception('Liga y temporada deben introducirse juntas.');
-      }
-
-      if (leagueId != null &&
-          (homeTeamId == null || awayTeamId == null)) {
-        throw Exception('Para consultar estadísticas de liga necesitas los ID de ambos equipos.');
-      }
-
-      if (fixtureId != null &&
-          (homeTeamId == null || awayTeamId == null)) {
-        throw Exception('Para consultar un partido necesitas los ID de ambos equipos.');
-      }
-
-      if (leagueId != null) {
-        body['league_id'] = leagueId;
-        body['season'] = season;
-      }
-
-      if (homeTeamId != null) {
-        body['home_team_id'] = homeTeamId;
-        body['away_team_id'] = awayTeamId;
-      }
-
-      if (fixtureId != null) {
-        body['fixture_id'] = fixtureId;
-      }
-
-      final response = await http
-          .post(
-            Uri.parse('$backendBaseUrl/api/v1/football/predict'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 60));
+      final response = await http.post(
+        Uri.parse('$backendBaseUrl/api/v1/football/predict/espn'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'league_slug': leagueSlug,
+          'event_id': eventId,
+          'home_team_id': homeId,
+          'away_team_id': awayId,
+        }),
+      ).timeout(const Duration(seconds: 120));
 
       final decoded = jsonDecode(response.body);
-
       if (response.statusCode != 200) {
-        String message = 'Error ${response.statusCode}';
-
-        if (decoded is Map) {
+        var message = 'Error ${response.statusCode}';
+        if (decoded is Map && decoded['detail'] != null) {
           final detail = decoded['detail'];
-          if (detail is Map) {
-            message = '${detail['code'] ?? 'error'}: ${detail['message'] ?? detail}';
-          } else if (detail != null) {
-            message = detail.toString();
-          }
+          message = detail is Map
+              ? (detail['message'] ?? detail.toString()).toString()
+              : detail.toString();
         }
-
         throw Exception(message);
       }
-
       if (decoded is! Map<String, dynamic>) {
         throw Exception('La respuesta del servidor no tiene el formato esperado.');
       }
-
       if (!mounted) return;
       setState(() => result = decoded);
     } catch (e) {
       if (!mounted) return;
       setState(() => error = e.toString());
     } finally {
-      if (mounted) {
-        setState(() => loading = false);
-      }
+      if (mounted) setState(() => loading = false);
     }
-  }
-
-  Widget input(String key, String label) {
-    return TextField(
-      controller: fields[key],
-      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-      ),
-    );
-  }
-
-  Widget identifierInput(String key, String label) {
-    return TextField(
-      controller: identifiers[key],
-      keyboardType: TextInputType.number,
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: 'Opcional',
-        border: const OutlineInputBorder(),
-      ),
-    );
   }
 
   Widget probability(String label, dynamic value) {
@@ -1317,12 +1185,6 @@ class _FootballScreenState extends State<FootballScreen> {
 
   @override
   void dispose() {
-    for (final controller in fields.values) {
-      controller.dispose();
-    }
-    for (final controller in identifiers.values) {
-      controller.dispose();
-    }
     super.dispose();
   }
 
@@ -1348,69 +1210,29 @@ class _FootballScreenState extends State<FootballScreen> {
             style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
           ),
 
-          if (isEspnMatch)
-            Card(
-              color: Colors.orange.withValues(alpha: 0.12),
-              child: const Padding(
-                padding: EdgeInsets.all(14),
-                child: Text(
-                  'PARTIDO DEL CALENDARIO ESPN\n\n'
-                  'Este encuentro procede de ESPN. Sus identificadores '
-                  'no son compatibles con API-Football. El análisis '
-                  'predictivo estará disponible cuando integremos y '
-                  'verifiquemos sus estadísticas históricas. '
-                  'No se generarán predicciones con datos inventados.',
-                  style: TextStyle(color: Colors.orangeAccent),
-                ),
-              ),
+          if (widget.match != null) ...[
+            _sectionTitle(
+              '${(widget.match!['teams']?['home']?['name'] ?? 'Local')} vs ${(widget.match!['teams']?['away']?['name'] ?? 'Visitante')}',
             ),
-          _sectionTitle('Estadísticas del partido'),
-          input('home_attack_avg', 'Ataque del local'),
-          const SizedBox(height: 10),
-          input('home_defense_avg', 'Defensa del local'),
-          const SizedBox(height: 10),
-          input('away_attack_avg', 'Ataque del visitante'),
-          const SizedBox(height: 10),
-          input('away_defense_avg', 'Defensa del visitante'),
-          const SizedBox(height: 10),
-          input('league_home_avg', 'Promedio de goles local de la liga'),
-          const SizedBox(height: 10),
-          input('league_away_avg', 'Promedio de goles visitante de la liga'),
-
-          _sectionTitle('Datos reales de API-Football'),
-          const Text(
-            'Estos campos permiten recuperar estadísticas, alineaciones y bajas. '
-            'Déjalos vacíos si deseas realizar únicamente el cálculo estadístico básico.',
-            style: TextStyle(color: Colors.grey),
-          ),
+            _valueRow('Competición', widget.match!['league']?['name'] ?? 'ESPN'),
+            _valueRow('Fuente', 'ESPN'),
+          ] else ...[
+            const Text(
+              'Abre el análisis tocando un partido de la lista.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white70),
+            ),
+          ],
           const SizedBox(height: 12),
-          identifierInput('league_id', 'ID de liga'),
-          const SizedBox(height: 10),
-          identifierInput('season', 'Temporada (ej. 2024)'),
-          const SizedBox(height: 10),
-          identifierInput('home_team_id', 'ID del equipo local'),
-          const SizedBox(height: 10),
-          identifierInput('away_team_id', 'ID del equipo visitante'),
-          const SizedBox(height: 10),
-          identifierInput('fixture_id', 'ID del partido (fixture)'),
-
-          const SizedBox(height: 20),
           FilledButton.icon(
-            onPressed: (loading || isEspnMatch) ? null : analyze,
+            onPressed: (loading || widget.match == null) ? null : analyze,
             icon: loading
                 ? const SizedBox(
-                    width: 18,
-                    height: 18,
+                    width: 18, height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.analytics),
-            label: Text(
-              loading
-                  ? 'ANALIZANDO...'
-                  : (isEspnMatch
-                      ? 'ANÁLISIS NO DISPONIBLE'
-                      : 'ANALIZAR PARTIDO'),
-            ),
+                : const Icon(Icons.refresh),
+            label: Text(loading ? 'ANALIZANDO...' : 'ACTUALIZAR ANÁLISIS'),
           ),
 
           if (loading)
