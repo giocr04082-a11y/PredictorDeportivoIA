@@ -826,7 +826,27 @@ class _FootballScreenState extends State<FootballScreen> {
       return _dataCard('Mercados individuales', data);
     }
 
-    final children = <Widget>[];
+
+
+    final homePlayers = data['home'];
+    final awayPlayers = data['away'];
+
+    final noHomePlayers =
+        homePlayers is! List || homePlayers.isEmpty;
+    final noAwayPlayers =
+        awayPlayers is! List || awayPlayers.isEmpty;
+
+    if (noHomePlayers && noAwayPlayers) {
+      return _dataCard(
+        'Mercados individuales',
+        {
+          'estado': data['status'] ?? 'unavailable',
+          'motivo': data['reason'] ??
+              'No hay historial individual verificado suficiente.',
+        },
+      );
+    }
+final children = <Widget>[];
 
     for (final side in ['home', 'away']) {
       final players = data[side];
@@ -915,14 +935,7 @@ class _FootballScreenState extends State<FootballScreen> {
         playerChildren.add(const Divider(height: 22));
 
         if (markets is Map) {
-          playerChildren.add(
-            _playerShotMarketCard(
-              'TIROS TOTALES',
-              markets['total_shots'],
-            ),
-          );
-
-          playerChildren.add(
+playerChildren.add(
             _playerShotMarketCard(
               'TIROS A PUERTA',
               markets['shots_on_target'],

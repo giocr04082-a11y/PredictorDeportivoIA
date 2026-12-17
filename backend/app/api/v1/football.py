@@ -53,7 +53,7 @@ router = APIRouter(
 
 
 class ESPNFootballPredictionRequest(BaseModel):
-    league_slug: str = Field(min_length=2, max_length=40)
+    league_slug: str = Field(default="all", min_length=2, max_length=40)
     event_id: StrictInt = Field(gt=0)
     home_team_id: StrictInt = Field(gt=0)
     away_team_id: StrictInt = Field(gt=0)

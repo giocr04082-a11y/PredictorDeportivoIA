@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,24 +31,41 @@ jobs:
 
       - name: Configurar conexión con el backend
         run: |
-          python3 - <<'PY'
+          python3 - <<'PYTHON'
           from pathlib import Path
 
           path = Path("/tmp/predictor_app/android/app/src/main/AndroidManifest.xml")
-          content = path.read_text()
+          content = path.read_text(encoding="utf-8")
+
+          if "android.permission.INTERNET" not in content:
+              content = content.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.INTERNET"/>\n    <application',
+                  1,
+              )
+
           content = content.replace(
               "<application",
-              '<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"',
-              1
+              '<application android:usesCleartextTraffic="true"',
+              1,
           )
-          path.write_text(content)
-          PY
+
+          path.write_text(content, encoding="utf-8")
+          PYTHON
 
       - name: Descargar dependencias
         working-directory: /tmp/predictor_app
         run: flutter pub get
 
-      - name: Construir APK
+      - name: Formatear código Dart
+        working-directory: /tmp/predictor_app
+        run: dart format lib
+
+      - name: Analizar código Flutter
+        working-directory: /tmp/predictor_app
+        run: flutter analyze
+
+      - name: Construir APK release
         working-directory: /tmp/predictor_app
         run: flutter build apk --release
 
@@ -54,3 +74,5 @@ jobs:
         with:
           name: Predictor-Deportivo-IA-APK
           path: /tmp/predictor_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14

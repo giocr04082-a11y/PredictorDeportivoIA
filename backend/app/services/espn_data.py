@@ -50,8 +50,30 @@ class ESPNDataService:
             return None
 
     @staticmethod
-    def _status(event):
-        status = (event.get("status") or {}).get("type") or {}
+    def _score_int(value):
+        """Extrae marcadores ESPN escalares o estructuras value/displayValue."""
+        if isinstance(value, dict):
+            raw = value.get("value")
+            if raw is None:
+                raw = value.get("displayValue")
+            value = raw
+        if value in (None, "") or isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+            return int(number) if number.is_integer() else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    @staticmethod
+    def _status(event, competition=None):
+        event_status = event.get("status") or {}
+        competition_status = (competition or {}).get("status") or {}
+        status = (
+            event_status.get("type")
+            or competition_status.get("type")
+            or {}
+        )
         state = str(status.get("state") or "").lower()
         completed = bool(status.get("completed"))
         code = str(status.get("shortDetail") or status.get("detail") or "")
@@ -97,14 +119,25 @@ class ESPNDataService:
         ht, at = home.get("team") or {}, away.get("team") or {}
         if not isinstance(ht, dict) or not isinstance(at, dict):
             return None
+        season_data = event.get("season") or {}
         meta = league_meta or ESPN_LEAGUES.get(league_slug, {})
+        competition_data = competitions[0]
+        competition_name = (
+            meta.get("name")
+            or competition_data.get("name")
+            or season_data.get("displayName")
+            or season_data.get("name")
+            or league_slug
+        )
+        season_slug = season_data.get("slug")
+        normal_slug = season_slug if season_slug in ESPN_LEAGUES else league_slug
         event_date = event.get("date") or competition.get("date")
         try:
             timestamp = int(datetime.fromisoformat(event_date.replace("Z", "+00:00")).timestamp())
         except (AttributeError, TypeError, ValueError, OverflowError):
             timestamp = None
         venue = competition.get("venue") or {}
-        status = ESPNDataService._status(event)
+        status = ESPNDataService._status(event, competition)
         stats = {}
         for side, competitor in (("home", home), ("away", away)):
             rows = competitor.get("statistics") or []
@@ -144,20 +177,20 @@ class ESPNDataService:
                 "status": status,
             },
             "league": {
-                "id": ESPNDataService._int((event.get("season") or {}).get("id")),
-                "slug": league_slug,
-                "name": meta.get("name") or event.get("season", {}).get("name") or league_slug,
+                "id": ESPNDataService._int(season_data.get("id")),
+                "slug": normal_slug,
+                "name": competition_name,
                 "country": meta.get("country"),
                 "logo": None,
                 "flag": None,
-                "season": ESPNDataService._int((event.get("season") or {}).get("year")),
+                "season": ESPNDataService._int(season_data.get("year")),
                 "round": event.get("name"),
             },
             "teams": {
                 "home": {"id": ESPNDataService._int(ht.get("id")), "name": ht.get("displayName") or ht.get("name"), "logo": ht.get("logo"), "winner": home.get("winner")},
                 "away": {"id": ESPNDataService._int(at.get("id")), "name": at.get("displayName") or at.get("name"), "logo": at.get("logo"), "winner": away.get("winner")},
             },
-            "goals": {"home": ESPNDataService._int(home.get("score")), "away": ESPNDataService._int(away.get("score"))},
+            "goals": {"home": ESPNDataService._score_int(home.get("score")), "away": ESPNDataService._score_int(away.get("score"))},
             "statistics": stats,
             "score": {},
         }
@@ -165,58 +198,140 @@ class ESPNDataService:
     def get_leagues(self):
         return [{"slug": slug, **meta} for slug, meta in ESPN_LEAGUES.items()]
 
+    def _enrich_match_competition(self, match):
+        """Obtiene la competición desde el resumen real de ESPN."""
+        fixture_id = match.get("fixture", {}).get("id")
+        if fixture_id is None:
+            return match
+
+        try:
+            summary = self.get_match_summary("all", fixture_id)
+        except ESPNDataError:
+            return match
+
+        header = summary.get("header") or {}
+        season = header.get("season") or {}
+        name = season.get("name")
+
+        if isinstance(name, str) and name.strip():
+            match["league"]["name"] = name.strip()
+
+        uid = header.get("uid")
+        if not uid:
+            competitions = header.get("competitions") or []
+            if competitions and isinstance(competitions[0], dict):
+                uid = competitions[0].get("uid")
+
+        if isinstance(uid, str):
+            for part in uid.split("~"):
+                if part.startswith("l:"):
+                    league_id = self._int(part[2:])
+                    if league_id is not None:
+                        match["league"]["id"] = league_id
+                    break
+
+        year = self._int(season.get("year"))
+        if year is not None:
+            match["league"]["season"] = year
+
+        return match
+
     def get_matches(self, date, league_slug=None, status=None, team_id=None):
         try:
             parsed = datetime.strptime(date, "%Y-%m-%d")
         except (TypeError, ValueError):
             raise ValueError("La fecha debe tener formato YYYY-MM-DD.")
-        slugs = [league_slug] if league_slug else list(ESPN_LEAGUES)
-        invalid = [slug for slug in slugs if slug not in ESPN_LEAGUES]
-        if invalid:
-            raise ValueError(f"Competición ESPN no reconocida: {invalid[0]}")
-        matches, errors = [], []
 
-        def fetch_league(slug):
-            payload = self._get_json(f"{slug}/scoreboard", {"dates": parsed.strftime("%Y%m%d")})
-            events = payload.get("events")
-            if not isinstance(events, list):
-                raise ESPNDataError("ESPN no proporcionó una lista válida de partidos.")
-            return slug, events
+        if league_slug not in (None, "", "all") and league_slug not in ESPN_LEAGUES:
+            raise ValueError(f"Competición ESPN no reconocida: {league_slug}")
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = {pool.submit(fetch_league, slug): slug for slug in slugs}
-            for future in as_completed(futures):
-                slug = futures[future]
-                try:
-                    _, events = future.result()
-                    for event in events:
-                        match = self._normalise_event(event, slug)
-                        if match is None:
-                            continue
-                        code = match["fixture"]["status"]["short"]
-                        if status and status.upper() != code:
-                            continue
-                        if team_id is not None and team_id not in (match["teams"]["home"]["id"], match["teams"]["away"]["id"]):
-                            continue
-                        matches.append(match)
-                except ESPNDataError as error:
-                    errors.append({"league": slug, "message": str(error)})
+        # El endpoint general incluye las competiciones disponibles en ESPN.
+        # Se conserva el filtro por liga para las solicitudes que lo necesiten.
+        selected_slug = league_slug or "all"
+        path = "all" if selected_slug == "all" else selected_slug
+
+        payload = self._get_json(
+            f"{path}/scoreboard",
+            {"dates": parsed.strftime("%Y%m%d"), "limit": 500},
+        )
+        events = payload.get("events")
+        if not isinstance(events, list):
+            raise ESPNDataError("ESPN no proporcionó una lista válida de partidos.")
+
+        matches = []
+        for event in events:
+            season = event.get("season") or {}
+            event_slug = season.get("slug")
+            normal_slug = (
+                event_slug
+                if event_slug in ESPN_LEAGUES
+                else selected_slug
+            )
+            meta = ESPN_LEAGUES.get(normal_slug, {})
+            match = self._normalise_event(event, normal_slug, meta)
+            if match is None:
+                continue
+
+            code = match["fixture"]["status"]["short"]
+            if status and status.upper() != code:
+                continue
+
+            if team_id is not None and team_id not in (
+                match["teams"]["home"]["id"],
+                match["teams"]["away"]["id"],
+            ):
+                continue
+
+            matches.append(match)
+
+        # El endpoint general puede repetir un evento en algunos calendarios.
+        unique = {}
+        for match in matches:
+            fixture_id = match["fixture"]["id"]
+            if fixture_id is not None:
+                unique[fixture_id] = match
+
+        matches = list(unique.values())
         matches.sort(key=lambda item: item["fixture"].get("date") or "")
+
+        if selected_slug == "all" and matches:
+            with ThreadPoolExecutor(max_workers=min(8, len(matches))) as executor:
+                futures = [
+                    executor.submit(self._enrich_match_competition, match)
+                    for match in matches
+                ]
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except ESPNDataError:
+                        pass
+
         return {
-            "get": "fixtures", "parameters": {"date": date, "source": "espn", "league": league_slug},
-            "errors": errors, "results": len(matches), "paging": {"current": 1, "total": 1}, "response": matches,
+            "get": "fixtures",
+            "parameters": {
+                "date": date,
+                "source": "espn",
+                "league": selected_slug,
+            },
+            "errors": [],
+            "results": len(matches),
+            "paging": {"current": 1, "total": 1},
+            "response": matches,
         }
 
     def get_match_summary(self, league_slug, event_id):
-        if league_slug not in ESPN_LEAGUES:
+        if league_slug not in (None, "", "all") and league_slug not in ESPN_LEAGUES:
             raise ValueError("Competición ESPN no reconocida.")
+
         event_id = str(event_id).strip()
         if not event_id.isdigit():
             raise ValueError("El identificador del partido ESPN no es válido.")
-        key = (league_slug, event_id)
+
+        key = ("all", event_id)
         if key in self._summary_cache:
             return self._summary_cache[key]
-        payload = self._get_json(f"{league_slug}/summary", {"event": event_id})
+
+        payload = self._get_json("all/summary", {"event": event_id})
         self._summary_cache[key] = payload
         return payload
 
@@ -268,7 +383,7 @@ class ESPNDataService:
         return result
 
     def get_team_history(self, league_slug, team_id, before_date, limit=10):
-        if league_slug not in ESPN_LEAGUES:
+        if league_slug not in (None, "", "all") and league_slug not in ESPN_LEAGUES:
             raise ValueError("Competición ESPN no reconocida.")
         if isinstance(team_id, bool) or not isinstance(team_id, int) or team_id <= 0:
             raise ValueError("El ID del equipo ESPN no es válido.")
@@ -278,11 +393,16 @@ class ESPNDataService:
             raise ValueError("La fecha debe tener formato YYYY-MM-DD.") from None
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 30:
             raise ValueError("El límite de historial debe estar entre 1 y 30.")
-        payload = self._get_json(f"{league_slug}/teams/{team_id}/schedule")
+        payload = self._get_json(f"all/teams/{team_id}/schedule")
         events = payload.get("events") or []
         candidates = []
         for event in events:
-            normal = self._normalise_event(event, league_slug)
+            season = event.get("season") or {}
+            event_slug = season.get("slug")
+            normal_slug = event_slug if event_slug in ESPN_LEAGUES else "all"
+            normal = self._normalise_event(
+                event, normal_slug, ESPN_LEAGUES.get(normal_slug, {})
+            )
             if not normal or normal["fixture"]["status"]["short"] not in {"FT", "PEN"}:
                 continue
             event_date = normal["fixture"].get("date")
@@ -301,7 +421,7 @@ class ESPNDataService:
         for event in candidates:
             fixture_id = event["fixture"]["id"]
             try:
-                summary = self.get_match_summary(league_slug, fixture_id)
+                summary = self.get_match_summary("all", fixture_id)
                 boxscore = summary.get("boxscore") or {}
                 team_rows = boxscore.get("teams") or []
                 own = []
