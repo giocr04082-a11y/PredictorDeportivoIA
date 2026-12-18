@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Backups
+*.bak*
+*.backup*
+*.backup-*
+*.before_*
+*.repair-backup*
+
+# Android build artifacts
+**/build/
+**/.dart_tool/
+**/app-release.apk
+Predictor-Deportivo-IA-APK*/
+
+# Termux and editor files
+.DS_Store
+*.swp
+*.tmp
+
+# Residuos accidentales de Termux
+/Get
+/Process
+/Run
+/main
+/= s.replace(old, new, 1)

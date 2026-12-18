@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
-const String backendBaseUrl = 'http://127.0.0.1:8000';
+const String backendBaseUrl = String.fromEnvironment('BACKEND_BASE_URL', defaultValue: '');
 
 void main() => runApp(const PredictorApp());
 
@@ -40,14 +40,194 @@ class PredictorApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const AppShell(),
+      home: const LoginScreen(),
     );
   }
 }
 
 
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final _username = TextEditingController();
+  final _password = TextEditingController();
+  bool _loading = false;
+  bool _obscurePassword = true;
+  String? _error;
+
+  @override
+  void dispose() {
+    _username.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _login() async {
+    final base = backendBaseUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+
+    if (!base.startsWith('https://')) {
+      setState(() {
+        _error = 'El servidor HTTPS aún no está configurado.';
+      });
+      return;
+    }
+
+    if (_username.text.trim().isEmpty || _password.text.isEmpty) {
+      setState(() => _error = 'Escribe tu usuario y contraseña.');
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final response = await http.post(
+        Uri.parse('$base/api/v1/auth/login'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'username': _username.text.trim(),
+          'password': _password.text,
+        }),
+      ).timeout(const Duration(seconds: 30));
+
+      final data = jsonDecode(response.body);
+      if (response.statusCode != 200) {
+        final detail = data is Map ? data['detail'] : null;
+        throw Exception(detail?.toString() ?? 'No se pudo iniciar sesión.');
+      }
+
+      if (data is! Map || data['access_token'] is! String) {
+        throw Exception('El servidor no devolvió un token válido.');
+      }
+
+      final token = data['access_token'] as String;
+      if (!mounted) return;
+
+      _password.clear();
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => AppShell(accessToken: token),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.insights,
+                      size: 64,
+                      color: Color(0xFFD6AD60),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'PREDICTOR DEPORTIVO IA',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('Inicia sesión para continuar'),
+                    const SizedBox(height: 24),
+                    TextField(
+                      controller: _username,
+                      enabled: !_loading,
+                      textInputAction: TextInputAction.next,
+                      autocorrect: false,
+                      decoration: const InputDecoration(
+                        labelText: 'Usuario',
+                        prefixIcon: Icon(Icons.person),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _password,
+                      enabled: !_loading,
+                      obscureText: _obscurePassword,
+                      onSubmitted: (_) => _login(),
+                      decoration: InputDecoration(
+                        labelText: 'Contraseña',
+                        prefixIcon: const Icon(Icons.lock),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          onPressed: () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
+                          icon: Icon(
+                            _obscurePassword
+                                ? Icons.visibility
+                                : Icons.visibility_off,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        _error!,
+                        style: const TextStyle(color: Colors.redAccent),
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                    const SizedBox(height: 24),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: _loading ? null : _login,
+                        child: _loading
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Text('INICIAR SESIÓN'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class AppShell extends StatefulWidget {
-  const AppShell({super.key});
+  final String accessToken;
+  const AppShell({super.key, required this.accessToken});
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -67,6 +247,14 @@ class _AppShellState extends State<AppShell> {
     _loadFootballMatches();
   }
 
+  void _returnToLogin() {
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
   String _todayDate() {
     final now = DateTime.now();
     return "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
@@ -82,10 +270,17 @@ class _AppShellState extends State<AppShell> {
       final uri = Uri.parse(
         '$backendBaseUrl/api/v1/football/matches?date=${_todayDate()}&source=espn',
       );
-      final response = await http.get(uri).timeout(
+      final response = await http.get(
+        uri,
+        headers: {'Authorization': 'Bearer ${widget.accessToken}'},
+      ).timeout(
         const Duration(seconds: 30),
       );
 
+      if (response.statusCode == 401) {
+        _returnToLogin();
+        return;
+      }
       if (response.statusCode != 200) {
         throw Exception('Error HTTP ${response.statusCode}');
       }
@@ -338,7 +533,10 @@ class _AppShellState extends State<AppShell> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => FootballScreen(match: match),
+        builder: (_) => FootballScreen(
+          match: match,
+          accessToken: widget.accessToken,
+        ),
       ),
     );
   }
@@ -581,8 +779,13 @@ class _AppShellState extends State<AppShell> {
 
 class FootballScreen extends StatefulWidget {
   final Map<String, dynamic>? match;
+  final String accessToken;
 
-  const FootballScreen({super.key, this.match});
+  const FootballScreen({
+    super.key,
+    this.match,
+    required this.accessToken,
+  });
 
   @override
   State<FootballScreen> createState() => _FootballScreenState();
@@ -649,7 +852,10 @@ class _FootballScreenState extends State<FootballScreen> {
     try {
       final response = await http.post(
         Uri.parse('$backendBaseUrl/api/v1/football/predict/espn'),
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ${widget.accessToken}',
+        },
         body: jsonEncode({
           'league_slug': leagueSlug,
           'event_id': eventId,
@@ -657,6 +863,16 @@ class _FootballScreenState extends State<FootballScreen> {
           'away_team_id': awayId,
         }),
       ).timeout(const Duration(seconds: 120));
+
+      if (response.statusCode == 401) {
+        if (mounted) {
+          Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => const LoginScreen()),
+            (route) => false,
+          );
+        }
+        return;
+      }
 
       final decoded = jsonDecode(response.body);
       if (response.statusCode != 200) {

@@ -157,7 +157,12 @@ def test_prediction_endpoint_uses_real_market_builders(monkeypatch):
             market = team_markets[side]["markets"][metric]
             assert market["status"] == "ok"
             assert market["evidence"]["matches_available"] == 10
-            assert market["probabilities"]["1_plus"] is not None
+            expected_keys = (
+                {"4_plus", "5_plus", "6_plus"}
+                if metric == "corners"
+                else {"1_plus", "2_plus", "3_plus"}
+            )
+            assert set(market["probabilities"]) == expected_keys
 
     # Totales reales de ambos equipos.
     total_shots = team_markets["match_totals"]["markets"]["total_shots"]
@@ -193,8 +198,14 @@ def test_prediction_endpoint_uses_real_market_builders(monkeypatch):
         market = team_markets["match_totals"]["markets"][metric]
         assert market["status"] == "ok"
         assert market["evidence"]["matches_available"] == 10
+        expected_keys = (
+            {"9_plus", "10_plus", "11_plus"}
+            if metric == "corners"
+            else {"1_plus", "2_plus", "3_plus"}
+        )
+        assert set(market["probabilities"]) == expected_keys
 
-        for threshold in ("1_plus", "2_plus", "3_plus"):
+        for threshold in expected_keys:
             assert market["probabilities"][threshold] is not None
             assert 0 <= market["probabilities"][threshold] <= 1
 

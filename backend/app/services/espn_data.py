@@ -64,6 +64,18 @@ class ESPNDataService:
             return int(number) if number.is_integer() else None
         except (TypeError, ValueError, OverflowError):
             return None
+    @staticmethod
+    def _count_int(value):
+        """Acepta únicamente conteos enteros, finitos y no negativos."""
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            number = float(str(value).strip())
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not number.is_integer() or number < 0:
+            return None
+        return int(number)
 
     @staticmethod
     def _status(event, competition=None):
@@ -260,7 +272,11 @@ class ESPNDataService:
 
         matches = []
         for event in events:
+            if not isinstance(event, dict):
+                continue
             season = event.get("season") or {}
+            if not isinstance(season, dict):
+                season = {}
             event_slug = season.get("slug")
             normal_slug = (
                 event_slug
@@ -336,27 +352,33 @@ class ESPNDataService:
         return payload
 
     @staticmethod
+    @staticmethod
     def _stat_map(rows):
         result = {}
+        aliases = {
+            "total shots": "total_shots",
+            "shots": "total_shots",
+            "shots on target": "shots_on_target",
+            "shots on goal": "shots_on_target",
+            "shotsontarget": "shots_on_target",
+            "woncorners": "corners",
+            "corner kicks": "corners",
+            "yellow cards": "yellow_cards",
+            "yellowcards": "yellow_cards",
+            "red cards": "red_cards",
+            "redcards": "red_cards",
+            "totalshots": "total_shots",
+        }
         for row in rows if isinstance(rows, list) else []:
             if not isinstance(row, dict):
                 continue
             name = str(row.get("name") or row.get("label") or "").strip().lower()
-            value = row.get("displayValue", row.get("value"))
-            try:
-                number = int(float(str(value).replace("%", "")))
-            except (TypeError, ValueError):
-                continue
-            aliases = {
-                "total shots": "total_shots", "shots": "total_shots", "shots on target": "shots_on_target",
-                "shots on goal": "shots_on_target", "shotsontarget": "shots_on_target",
-                "woncorners": "corners", "corner kicks": "corners",
-                "yellow cards": "yellow_cards", "yellowcards": "yellow_cards",
-                "red cards": "red_cards", "redcards": "red_cards",
-                "totalshots": "total_shots",
-            }
+            value = row.get("displayValue")
+            if value is None or value == "":
+                value = row.get("value")
+            number = ESPNDataService._count_int(value)
             key = aliases.get(name)
-            if key:
+            if key is not None and number is not None:
                 result[key] = number
         if "yellow_cards" in result and "red_cards" in result:
             result["total_cards"] = result["yellow_cards"] + result["red_cards"]
@@ -375,6 +397,8 @@ class ESPNDataService:
                 continue
             side = row.get("homeAway")
             team = row.get("team") or {}
+            if not isinstance(team, dict):
+                continue
             team_id = self._int(team.get("id") or row.get("id"))
             if side in {"home", "away"} and team_id is not None:
                 result[side] = {"id": team_id, "name": team.get("displayName") or team.get("name")}
@@ -397,7 +421,11 @@ class ESPNDataService:
         events = payload.get("events") or []
         candidates = []
         for event in events:
+            if not isinstance(event, dict):
+                continue
             season = event.get("season") or {}
+            if not isinstance(season, dict):
+                season = {}
             event_slug = season.get("slug")
             normal_slug = event_slug if event_slug in ESPN_LEAGUES else "all"
             normal = self._normalise_event(
@@ -419,7 +447,10 @@ class ESPNDataService:
         candidates = candidates[:limit]
         matches, failures = [], 0
         for event in candidates:
-            fixture_id = event["fixture"]["id"]
+            fixture_id = event["fixture"].get("id")
+            if fixture_id is None:
+                failures += 1
+                continue
             try:
                 summary = self.get_match_summary("all", fixture_id)
                 boxscore = summary.get("boxscore") or {}
@@ -427,7 +458,11 @@ class ESPNDataService:
                 own = []
                 opponent = []
                 for row in team_rows:
+                    if not isinstance(row, dict):
+                        continue
                     team = row.get("team") or {}
+                    if not isinstance(team, dict):
+                        continue
                     stats = self._stat_map(row.get("statistics"))
                     item = {"team_id": self._int(team.get("id")), **stats}
                     (own if item["team_id"] == team_id else opponent).append(item)
@@ -440,12 +475,23 @@ class ESPNDataService:
                     aliases = {"totalShots":"total_shots", "shotsOnTarget":"shots_on_target", "wonCorners":"corners", "yellowCards":"yellow_cards", "redCards":"red_cards"}
                     for key, value in (comps.get(side) or {}).items():
                         if key in aliases:
-                            try: stats[aliases[key]] = int(float(value))
-                            except (TypeError, ValueError): pass
+                            number = self._count_int(value)
+                            if number is not None:
+                                stats[aliases[key]] = number
                     own = [{"team_id": team_id, **stats}]
                     opponent = []
                 own = own[0]
                 other = opponent[0] if len(opponent) == 1 else {}
+
+                # El total del rival solo existe si conocemos amarillas y rojas.
+                if (
+                    other.get("yellow_cards") is not None
+                    and other.get("red_cards") is not None
+                ):
+                    other["total_cards"] = (
+                        other["yellow_cards"] + other["red_cards"]
+                    )
+
                 home = event["teams"]["home"]["id"] == team_id
                 score_side = "home" if home else "away"
                 opponent_side = "away" if home else "home"
@@ -454,13 +500,15 @@ class ESPNDataService:
                 for raw_key, raw_value in (score_stats.get(score_side) or {}).items():
                     metric = aliases.get(raw_key)
                     if metric and own.get(metric) is None:
-                        try: own[metric] = int(float(raw_value))
-                        except (TypeError, ValueError): pass
+                        number = self._count_int(raw_value)
+                        if number is not None:
+                            own[metric] = number
                 for raw_key, raw_value in (score_stats.get(opponent_side) or {}).items():
                     metric = aliases.get(raw_key)
                     if metric and other.get(metric) is None:
-                        try: other[metric] = int(float(raw_value))
-                        except (TypeError, ValueError): pass
+                        number = self._count_int(raw_value)
+                        if number is not None:
+                            other[metric] = number
                 own_goals = event["goals"]["home" if home else "away"]
                 opp_goals = event["goals"]["away" if home else "home"]
                 if own_goals is None or opp_goals is None:

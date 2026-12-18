@@ -171,3 +171,60 @@ def test_get_team_history_accepts_real_espn_completed_event():
     assert result["collection"]["failed_fixtures"] == 0
     assert result["collection_complete"] is False
     assert result["evidence"]["total_shots"]["sufficient_data"] is False
+
+
+def test_get_team_history_calculates_match_total_cards_for_both_teams():
+    raw = event("401879207", "eng.1")
+    raw["date"] = "2026-12-12T15:00Z"
+    competition = raw["competitions"][0]
+    competition["status"] = {
+        "type": {
+            "state": "post",
+            "completed": True,
+            "detail": "FT",
+            "shortDetail": "FT",
+        }
+    }
+
+    home, away = competition["competitors"]
+    home["team"]["id"] = "370"
+    away["team"]["id"] = "337"
+    home["score"] = {"value": 0, "displayValue": "0"}
+    away["score"] = {"value": 2, "displayValue": "2"}
+
+    boxscore = {
+        "boxscore": {
+            "teams": [
+                {
+                    "team": {"id": "337"},
+                    "statistics": [
+                        {"name": "yellowCards", "value": "2"},
+                        {"name": "redCards", "value": "1"},
+                    ],
+                },
+                {
+                    "team": {"id": "370"},
+                    "statistics": [
+                        {"name": "yellowCards", "value": "1"},
+                        {"name": "redCards", "value": "0"},
+                    ],
+                },
+            ]
+        }
+    }
+    client = FakeClient({
+        "all/teams/337/schedule": {"events": [raw]},
+        "summary": boxscore,
+    })
+    service = ESPNDataService(client=client)
+
+    result = service.get_team_history("all", 337, "2026-12-19", limit=1)
+
+    assert len(result["matches"]) == 1
+    match = result["matches"][0]
+    assert match["yellow_cards"] == 2
+    assert match["red_cards"] == 1
+    assert match["total_cards"] == 3
+    assert match["match_totals"]["yellow_cards"] == 3
+    assert match["match_totals"]["red_cards"] == 1
+    assert match["match_totals"]["total_cards"] == 4

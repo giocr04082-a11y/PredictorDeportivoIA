@@ -27,7 +27,12 @@ def _history(team_id, offset=0):
                 "total_cards": 2 + (index % 2),
             },
         })
-    return {"team_id": team_id, "matches": rows, "collection": {"fixtures_processed": 10}}
+    return {
+        "team_id": team_id,
+        "matches": rows,
+        "collection_complete": True,
+        "collection": {"fixtures_processed": 10, "failed_fixtures": 0},
+    }
 
 
 def test_espn_prediction_uses_verified_team_histories(monkeypatch):
@@ -73,3 +78,39 @@ def test_espn_prediction_rejects_insufficient_history(monkeypatch):
     })
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "insufficient_verified_history"
+
+
+def test_espn_prediction_rejects_incomplete_collection_with_ten_matches(monkeypatch):
+    class FakeESPN:
+        def get_event_competitors(self, league, event):
+            return {"home": {"id": 10}, "away": {"id": 20}}
+
+        def get_match_summary(self, league, event):
+            return {
+                "header": {
+                    "competitions": [{
+                        "date": "2026-12-20T20:00Z",
+                        "status": {"type": {"state": "pre"}},
+                    }]
+                }
+            }
+
+        def get_team_history(self, league, team, cutoff, limit):
+            result = _history(team, 0 if team == 10 else 100)
+            result["collection_complete"] = False
+            result["collection"]["failed_fixtures"] = 1
+            return result
+
+    monkeypatch.setattr("app.api.v1.football.ESPNDataService", FakeESPN)
+    response = client.post("/api/v1/football/predict/espn", json={
+        "league_slug": "mex.1",
+        "event_id": 123,
+        "home_team_id": 10,
+        "away_team_id": 20,
+    })
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "insufficient_verified_history"
+    assert detail["evidence"]["home_matches"] == 10
+    assert detail["evidence"]["home_collection_complete"] is False

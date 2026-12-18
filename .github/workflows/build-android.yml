@@ -12,10 +12,22 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Descargar proyecto
         uses: actions/checkout@v4
+
+      - name: Validar dirección HTTPS del backend
+        env:
+          BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL }}
+        run: |
+          if [ -z "$BACKEND_BASE_URL" ]; then
+            echo "::error::Falta configurar BACKEND_BASE_URL en GitHub."
+            exit 1
+          fi
+          case "$BACKEND_BASE_URL" in
+            https://*) echo "Dirección HTTPS configurada." ;;
+            *) echo "::error::BACKEND_BASE_URL debe comenzar con https://"; exit 1 ;;
+          esac
 
       - name: Instalar Flutter
         uses: subosito/flutter-action@v2
@@ -30,29 +42,19 @@ jobs:
           cp -R "$GITHUB_WORKSPACE/frontend/lib" /tmp/predictor_app/lib
           rm -rf /tmp/predictor_app/test
 
-      - name: Configurar conexión con el backend
+      - name: Configurar permiso de Internet
         run: |
-          python3 - <<'PYTHON'
+          python3 - <<'PY'
           from pathlib import Path
-
           path = Path("/tmp/predictor_app/android/app/src/main/AndroidManifest.xml")
           content = path.read_text(encoding="utf-8")
-
-          if "android.permission.INTERNET" not in content:
-              content = content.replace(
-                  "<application",
-                  '<uses-permission android:name="android.permission.INTERNET"/>\n    <application',
-                  1,
-              )
-
-          content = content.replace(
-              "<application",
-              '<application android:usesCleartextTraffic="true"',
-              1,
-          )
-
+          permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+          if permission not in content:
+              content = content.replace("<application", permission + "\n    <application", 1)
+          if "usesCleartextTraffic" in content:
+              raise SystemExit("No se permiten conexiones HTTP sin cifrar.")
           path.write_text(content, encoding="utf-8")
-          PYTHON
+          PY
 
       - name: Descargar dependencias
         working-directory: /tmp/predictor_app
@@ -68,7 +70,10 @@ jobs:
 
       - name: Construir APK release
         working-directory: /tmp/predictor_app
-        run: flutter build apk --release
+        env:
+          BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL }}
+        run: |
+          flutter build apk --release --dart-define=BACKEND_BASE_URL="$BACKEND_BASE_URL"
 
       - name: Guardar APK
         uses: actions/upload-artifact@v4

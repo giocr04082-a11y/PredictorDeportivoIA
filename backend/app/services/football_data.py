@@ -213,19 +213,15 @@ class FootballDataService:
         season: int,
         team_id: int,
         last: int = 5,
-    ):
+    ) -> list[dict]:
+        from datetime import datetime, timezone
+
         if isinstance(team_id, bool) or not isinstance(team_id, int) or team_id <= 0:
-            raise ValueError("El ID del equipo debe ser positivo.")
+            raise ValueError("team_id must be a positive integer")
+        if isinstance(last, bool) or not isinstance(last, int) or not 1 <= last <= 99:
+            raise ValueError("last must be an integer between 1 and 99")
 
-        if (
-            isinstance(last, bool)
-            or not isinstance(last, int)
-            or last <= 0
-            or last > 99
-        ):
-            raise ValueError("La cantidad de partidos debe estar entre 1 y 99.")
-
-        result = self.get_fixtures(
+        response = self.get_fixtures(
             league_id=league_id,
             season=season,
             team_id=team_id,
@@ -233,35 +229,31 @@ class FootballDataService:
             status="FT-AET-PEN",
         )
 
-        response = result.get("response", []) if isinstance(result, dict) else []
+        if isinstance(response, dict):
+            response = response.get("response", [])
         if not isinstance(response, list):
-            return []
+            response = []
 
-        completed_statuses = {"FT", "AET", "PEN"}
-        matches = []
+        accepted = []
         seen_ids = set()
+        seen_fallback = set()
 
-        for index, fixture in enumerate(response):
+        for index, item in enumerate(response or []):
+            if not isinstance(item, dict):
+                continue
+
+            fixture = item.get("fixture")
+            teams = item.get("teams")
+            goals = item.get("goals")
+
             if not isinstance(fixture, dict):
                 continue
-
-            fixture_data = fixture.get("fixture")
-            if not isinstance(fixture_data, dict):
-                continue
-
-            status = fixture_data.get("status")
-            if not isinstance(status, dict) or status.get("short") not in completed_statuses:
-                continue
-
-            fixture_id = fixture_data.get("id")
-            if isinstance(fixture_id, int) and not isinstance(fixture_id, bool):
-                if fixture_id <= 0 or fixture_id in seen_ids:
-                    continue
-                seen_ids.add(fixture_id)
-
-            teams = fixture.get("teams")
-            goals = fixture.get("goals")
             if not isinstance(teams, dict) or not isinstance(goals, dict):
+                continue
+
+            status_data = fixture.get("status")
+            status = status_data.get("short") if isinstance(status_data, dict) else None
+            if status not in ("FT", "AET", "PEN"):
                 continue
 
             home = teams.get("home")
@@ -269,47 +261,66 @@ class FootballDataService:
             if not isinstance(home, dict) or not isinstance(away, dict):
                 continue
 
+            home_id = home.get("id")
+            away_id = away.get("id")
             home_goals = goals.get("home")
             away_goals = goals.get("away")
-            if (
-                not isinstance(home_goals, int)
-                or isinstance(home_goals, bool)
-                or home_goals < 0
-                or not isinstance(away_goals, int)
-                or isinstance(away_goals, bool)
-                or away_goals < 0
-            ):
+
+            if any(isinstance(x, bool) or not isinstance(x, int) or x <= 0 for x in (home_id, away_id)):
+                continue
+            if home_id == away_id or team_id not in (home_id, away_id):
+                continue
+            if any(isinstance(x, bool) or not isinstance(x, int) or x < 0 for x in (home_goals, away_goals)):
                 continue
 
-            if home.get("id") == team_id:
+            fixture_id = fixture.get("id")
+            valid_id = isinstance(fixture_id, int) and not isinstance(fixture_id, bool) and fixture_id > 0
+
+            date_key = None
+            raw_date = fixture.get("date")
+            if isinstance(raw_date, str) and raw_date.strip():
+                try:
+                    date_key = datetime.fromisoformat(raw_date.strip().replace("Z", "+00:00"))
+                    if date_key.tzinfo is None:
+                        date_key = date_key.replace(tzinfo=timezone.utc)
+                    else:
+                        date_key = date_key.astimezone(timezone.utc)
+                except ValueError:
+                    pass
+
+            fallback_key = (date_key, home_id, away_id) if date_key is not None else None
+
+            if valid_id and fixture_id in seen_ids:
+                continue
+            if not valid_id and fallback_key is not None and fallback_key in seen_fallback:
+                continue
+
+            if valid_id:
+                seen_ids.add(fixture_id)
+            elif fallback_key is not None:
+                seen_fallback.add(fallback_key)
+
+            if team_id == home_id:
                 team_goals, opponent_goals = home_goals, away_goals
-            elif away.get("id") == team_id:
-                team_goals, opponent_goals = away_goals, home_goals
             else:
-                continue
+                team_goals, opponent_goals = away_goals, home_goals
 
-            match_date = fixture_data.get("date")
-            matches.append({
-                "date": match_date,
-                "index": index,
+            accepted.append({
                 "team_goals": team_goals,
                 "opponent_goals": opponent_goals,
+                "_date": date_key,
+                "_index": index,
             })
 
-        if matches and all(isinstance(match["date"], str) for match in matches):
-            matches.sort(key=lambda match: match["date"])
+        dated = [match for match in accepted if match["_date"] is not None]
+        if dated:
+            accepted = sorted(dated, key=lambda match: (match["_date"], match["_index"]))
         else:
-            matches.sort(key=lambda match: match["index"])
-
-        # Seleccionar los últimos N y conservar el orden cronológico.
-        matches = matches[-last:]
+            accepted.sort(key=lambda match: match["_index"])
 
         return [
-            {
-                "team_goals": match["team_goals"],
-                "opponent_goals": match["opponent_goals"],
-            }
-            for match in matches
+            {"team_goals": match["team_goals"], "opponent_goals": match["opponent_goals"]}
+            for match in accepted[-last:]
         ]
 
     def get_fixture_details(self, fixture_id: int):

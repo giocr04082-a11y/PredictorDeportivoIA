@@ -55,11 +55,23 @@ def test_zero_observations_produce_zero_positive_probabilities():
     assert result["status"] == "ok"
     assert result["expected_count"] == 0
     assert result["probabilities"] == {
-        "1_plus": 0.0,
-        "2_plus": 0.0,
-        "3_plus": 0.0,
+        "4_plus": 0.0,
+        "5_plus": 0.0,
+        "6_plus": 0.0,
     }
 
+
+def test_team_corners_use_four_five_and_six_plus_thresholds():
+    result = calculate_team_metric_probabilities(
+        make_history([5] * 10, metric="corners"), "corners"
+    )
+    assert result["status"] == "ok"
+    assert set(result["probabilities"]) == {"4_plus", "5_plus", "6_plus"}
+    insufficient = calculate_team_metric_probabilities(
+        make_history([5] * 9, metric="corners"), "corners"
+    )
+    assert insufficient["status"] == "insufficient_data"
+    assert insufficient["probabilities"] is None
 
 def test_match_totals_deduplicate_fixtures_from_both_histories():
     home = {
@@ -82,6 +94,7 @@ def test_match_totals_deduplicate_fixtures_from_both_histories():
     assert result["status"] == "ok"
     assert result["evidence"]["matches_available"] == 15
     assert result["expected_count"] == 10
+    assert set(result["probabilities"]) == {"9_plus", "10_plus", "11_plus"}
 
 
 def test_match_totals_ignore_missing_metrics():

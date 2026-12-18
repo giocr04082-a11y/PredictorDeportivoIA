@@ -822,3 +822,47 @@ def test_get_referee_fixture_ids_rejects_unverifiable_pagination():
     )
 
     assert result is None
+
+
+def test_recent_team_form_sorts_dates_and_removes_duplicate_ids():
+    from unittest.mock import Mock
+    from app.services.football_data import FootballDataService
+
+    service = FootballDataService.__new__(FootballDataService)
+    service.get_fixtures = Mock(return_value=[
+        {"fixture": {"id": 2, "date": "2025-01-02T00:00:00Z", "status": {"short": "FT"}}, "teams": {"home": {"id": 10}, "away": {"id": 20}}, "goals": {"home": 2, "away": 1}},
+        {"fixture": {"id": 1, "date": "2025-01-01T00:00:00Z", "status": {"short": "FT"}}, "teams": {"home": {"id": 10}, "away": {"id": 20}}, "goals": {"home": 0, "away": 1}},
+        {"fixture": {"id": 2, "date": "2025-01-02T00:00:00Z", "status": {"short": "FT"}}, "teams": {"home": {"id": 10}, "away": {"id": 20}}, "goals": {"home": 2, "away": 1}},
+    ])
+    assert service.get_recent_team_form(1, 2025, 10) == [
+        {"team_goals": 0, "opponent_goals": 1},
+        {"team_goals": 2, "opponent_goals": 1},
+    ]
+
+
+def test_recent_team_form_ignores_undated_matches_when_dates_exist():
+    from unittest.mock import Mock
+    from app.services.football_data import FootballDataService
+
+    service = FootballDataService.__new__(FootballDataService)
+    service.get_fixtures = Mock(return_value=[
+        {"fixture": {"id": 1, "status": {"short": "FT"}}, "teams": {"home": {"id": 10}, "away": {"id": 20}}, "goals": {"home": 9, "away": 0}},
+        {"fixture": {"id": 2, "date": "2025-01-01T00:00:00Z", "status": {"short": "FT"}}, "teams": {"home": {"id": 10}, "away": {"id": 20}}, "goals": {"home": 1, "away": 0}},
+    ])
+    assert service.get_recent_team_form(1, 2025, 10) == [
+        {"team_goals": 1, "opponent_goals": 0}
+    ]
+
+
+def test_recent_team_form_invalid_duplicate_does_not_block_valid_record():
+    from unittest.mock import Mock
+    from app.services.football_data import FootballDataService
+
+    service = FootballDataService.__new__(FootballDataService)
+    service.get_fixtures = Mock(return_value=[
+        {"fixture": {"id": 5, "date": "2025-01-01T00:00:00Z", "status": {"short": "FT"}}, "teams": {"home": {"id": 10}, "away": {"id": 20}}, "goals": {"home": None, "away": 1}},
+        {"fixture": {"id": 5, "date": "2025-01-01T00:00:00Z", "status": {"short": "FT"}}, "teams": {"home": {"id": 10}, "away": {"id": 20}}, "goals": {"home": 2, "away": 1}},
+    ])
+    assert service.get_recent_team_form(1, 2025, 10) == [
+        {"team_goals": 2, "opponent_goals": 1}
+    ]

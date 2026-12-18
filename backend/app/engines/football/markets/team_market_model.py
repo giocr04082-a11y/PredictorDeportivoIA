@@ -4,6 +4,8 @@ import math
 
 MINIMUM_MATCHES = 10
 THRESHOLDS = (1, 2, 3)
+TEAM_CORNER_THRESHOLDS = (4, 5, 6)
+MATCH_CORNER_THRESHOLDS = (9, 10, 11)
 VALID_METRICS = {
     "total_shots",
     "shots_on_target",
@@ -29,7 +31,7 @@ def _poisson_tail(expected, threshold):
     return min(1.0, max(0.0, 1.0 - cumulative))
 
 
-def _build_result(values):
+def _build_result(values, thresholds=THRESHOLDS):
     count = len(values)
     evidence = {
         "matches_available": count,
@@ -53,7 +55,7 @@ def _build_result(values):
             f"{threshold}_plus": round(
                 _poisson_tail(expected, threshold), 6
             )
-            for threshold in THRESHOLDS
+            for threshold in thresholds
         },
         "evidence": evidence,
     }
@@ -96,7 +98,8 @@ def calculate_team_metric_probabilities(history, metric):
         else:
             unique_matches[fixture_id] = value
 
-    return _build_result(list(unique_matches.values()))
+    thresholds = TEAM_CORNER_THRESHOLDS if metric == "corners" else THRESHOLDS
+    return _build_result(list(unique_matches.values()), thresholds)
 
 
 def calculate_match_total_probabilities(histories, metric):
@@ -140,4 +143,5 @@ def calculate_match_total_probabilities(histories, metric):
             else:
                 unique_matches[fixture_id] = value
 
-    return _build_result(list(unique_matches.values()))
+    thresholds = MATCH_CORNER_THRESHOLDS if metric == "corners" else THRESHOLDS
+    return _build_result(list(unique_matches.values()), thresholds)

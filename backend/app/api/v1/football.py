@@ -1,5 +1,6 @@
+from app.core.auth import require_auth
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from app.schemas.football import (
@@ -49,6 +50,7 @@ from app.engines.football.poisson import (
 router = APIRouter(
     prefix="/football",
     tags=["Football"],
+    dependencies=[Depends(require_auth)],
 )
 
 
@@ -1251,22 +1253,39 @@ def predict_football_espn(request: ESPNFootballPredictionRequest):
         )
         home_matches = home_history.get("matches", [])
         away_matches = away_history.get("matches", [])
-        if len(home_matches) < 10 or len(away_matches) < 10:
+        home_complete = home_history.get("collection_complete") is True
+        away_complete = away_history.get("collection_complete") is True
+
+        if (
+            len(home_matches) < 10
+            or len(away_matches) < 10
+            or not home_complete
+            or not away_complete
+        ):
             raise HTTPException(
                 status_code=409,
                 detail={
                     "code": "insufficient_verified_history",
-                    "message": "ESPN no proporciona diez partidos históricos verificables para ambos equipos. No se calcularon probabilidades.",
+                    "message": "ESPN no proporciona diez partidos históricos completamente verificables para ambos equipos. No se calcularon probabilidades.",
                     "evidence": {
                         "home_matches": len(home_matches),
                         "away_matches": len(away_matches),
+                        "home_collection_complete": home_complete,
+                        "away_collection_complete": away_complete,
+                        "home_collection": home_history.get("collection", {}),
+                        "away_collection": away_history.get("collection", {}),
                         "minimum_matches": 10,
                     },
                 },
             )
 
         def average(rows, key):
-            values = [row[key] for row in rows if isinstance(row.get(key), int) and row[key] >= 0]
+            values = [
+                row[key] for row in rows
+                if isinstance(row.get(key), int)
+                and not isinstance(row.get(key), bool)
+                and row[key] >= 0
+            ]
             return sum(values) / len(values) if values else None
 
         home_attack = average(home_matches, "team_goals")
@@ -1275,7 +1294,9 @@ def predict_football_espn(request: ESPNFootballPredictionRequest):
         away_defense = average(away_matches, "opponent_goals")
         reference_values = [
             row["team_goals"] for row in home_matches + away_matches
-            if isinstance(row.get("team_goals"), int) and row["team_goals"] >= 0
+            if isinstance(row.get("team_goals"), int)
+            and not isinstance(row.get("team_goals"), bool)
+            and row["team_goals"] >= 0
         ]
         league_reference = sum(reference_values) / len(reference_values) if reference_values else None
         if any(value is None for value in (home_attack, home_defense, away_attack, away_defense, league_reference)) or league_reference <= 0:
@@ -1334,6 +1355,321 @@ def predict_football_espn(request: ESPNFootballPredictionRequest):
         raise HTTPException(status_code=502, detail={"code": "espn_error", "message": str(error)})
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
+
+
+
+
+# ============================================================
+# PREDICCION AUTOMATICA CON HISTORIAL VERIFICABLE API-FOOTBALL
+# ============================================================
+
+class AutomaticFootballPredictionRequest(BaseModel):
+    league_id: StrictInt = Field(gt=0)
+    season: StrictInt = Field(ge=2000)
+    home_team_id: StrictInt = Field(gt=0)
+    away_team_id: StrictInt = Field(gt=0)
+    fixture_id: StrictInt | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_automatic_teams(self):
+        if self.home_team_id == self.away_team_id:
+            raise ValueError(
+                "Los equipos local y visitante deben ser diferentes."
+            )
+        return self
+
+
+@router.post("/predict/automatic")
+def predict_football_automatic(
+    request: AutomaticFootballPredictionRequest,
+):
+    """
+    Predicción automática:
+    - Últimos 10 partidos terminados por equipo.
+    - Referencia de goles calculada con partidos de toda la liga.
+    - No utiliza promedios inventados ni historiales incompletos.
+    - Reutiliza el motor y los mercados del endpoint principal.
+    """
+    try:
+        service = FootballDataService()
+
+        # 1. Historial reciente de ambos equipos.
+        home_history = service.get_recent_team_form(
+            league_id=request.league_id,
+            season=request.season,
+            team_id=request.home_team_id,
+            last=10,
+        )
+
+        away_history = service.get_recent_team_form(
+            league_id=request.league_id,
+            season=request.season,
+            team_id=request.away_team_id,
+            last=10,
+        )
+
+        if not isinstance(home_history, list):
+            home_history = []
+
+        if not isinstance(away_history, list):
+            away_history = []
+
+        if len(home_history) < 10 or len(away_history) < 10:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "insufficient_team_history",
+                    "message": (
+                        "Se requieren diez partidos terminados y "
+                        "verificables por equipo. No se generó la predicción."
+                    ),
+                    "evidence": {
+                        "home_matches": len(home_history),
+                        "away_matches": len(away_history),
+                        "minimum_matches": 10,
+                    },
+                },
+            )
+
+        def safe_average(rows, key):
+            values = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                value = row.get(key)
+                if (
+                    isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and value >= 0
+                ):
+                    values.append(value)
+            if len(values) < 10:
+                return None
+            return sum(values) / len(values)
+
+        home_attack = safe_average(home_history, "team_goals")
+        home_defense = safe_average(home_history, "opponent_goals")
+        away_attack = safe_average(away_history, "team_goals")
+        away_defense = safe_average(away_history, "opponent_goals")
+
+        if any(
+            value is None
+            for value in (
+                home_attack,
+                home_defense,
+                away_attack,
+                away_defense,
+            )
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "invalid_team_goal_history",
+                    "message": (
+                        "El historial no contiene diez registros válidos "
+                        "de goles por equipo."
+                    ),
+                },
+            )
+
+        # 2. Recuperar todas las páginas de partidos terminados
+        # de la liga. No aceptar una primera página como historial completo.
+
+        fixtures_method = getattr(service, "get_fixtures", None)
+
+        if not callable(fixtures_method):
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "league_fixtures_unavailable",
+                    "message": "No está disponible la consulta general de la liga.",
+                },
+            )
+
+        def fetch_league_page(page_number):
+            payload = fixtures_method(
+                league_id=request.league_id,
+                season=request.season,
+                status="FT-AET-PEN",
+                page=page_number,
+            )
+
+            if not isinstance(payload, dict):
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "code": "invalid_league_response",
+                        "message": "API-Football devolvió una respuesta de liga inválida.",
+                        "page": page_number,
+                    },
+                )
+
+            paging = payload.get("paging")
+            rows = payload.get("response")
+
+            if not isinstance(paging, dict) or not isinstance(rows, list):
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "code": "missing_pagination",
+                        "message": "La respuesta no contiene datos verificables de paginación.",
+                        "page": page_number,
+                    },
+                )
+
+            current = paging.get("current")
+            total = paging.get("total")
+
+            valid_pagination = (
+                isinstance(current, int)
+                and not isinstance(current, bool)
+                and isinstance(total, int)
+                and not isinstance(total, bool)
+                and current == page_number
+                and total >= 1
+                and total >= current
+            )
+
+            if not valid_pagination:
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "code": "invalid_pagination",
+                        "message": "La paginación de API-Football no es consistente.",
+                        "requested_page": page_number,
+                        "pagination": paging,
+                    },
+                )
+
+            return rows, total
+
+        first_rows, total_pages = fetch_league_page(1)
+        league_fixtures = list(first_rows)
+
+        for page_number in range(2, total_pages + 1):
+            page_rows, reported_total = fetch_league_page(page_number)
+
+            if reported_total != total_pages:
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "code": "pagination_changed",
+                        "message": "El total de páginas cambió durante la consulta.",
+                        "expected_pages": total_pages,
+                        "reported_pages": reported_total,
+                        "failed_page": page_number,
+                    },
+                )
+
+            league_fixtures.extend(page_rows)
+
+        # Exigir una muestra mínima de toda la competición.
+        if len(valid_league_matches) < 20:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "insufficient_league_reference",
+                    "message": (
+                        "No hay al menos veinte partidos terminados "
+                        "y verificables de toda la liga. No se calcularon "
+                        "probabilidades."
+                    ),
+                    "evidence": {
+                        "verified_league_matches": len(valid_league_matches),
+                        "minimum_matches": 20,
+                    },
+                },
+            )
+
+        league_home_values = [
+            row["home_goals"] for row in valid_league_matches
+        ]
+        league_away_values = [
+            row["away_goals"] for row in valid_league_matches
+        ]
+
+        league_home_avg = (
+            sum(league_home_values) / len(league_home_values)
+        )
+        league_away_avg = (
+            sum(league_away_values) / len(league_away_values)
+        )
+
+        if league_home_avg <= 0 or league_away_avg <= 0:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "invalid_league_reference",
+                    "message": (
+                        "La referencia de goles de la liga no es válida."
+                    ),
+                },
+            )
+
+        # 3. Reutilizar el endpoint principal y sus mercados.
+        automatic_request = FootballPredictionRequest(
+            home_attack_avg=home_attack,
+            home_defense_avg=home_defense,
+            away_attack_avg=away_attack,
+            away_defense_avg=away_defense,
+            league_home_avg=league_home_avg,
+            league_away_avg=league_away_avg,
+            league_id=request.league_id,
+            season=request.season,
+            home_team_id=request.home_team_id,
+            away_team_id=request.away_team_id,
+            fixture_id=request.fixture_id,
+        )
+
+        result = predict_football(automatic_request)
+
+        if not isinstance(result, dict):
+            raise HTTPException(
+                status_code=502,
+                detail="El motor principal no devolvió una predicción válida.",
+            )
+
+        result["prediction_mode"] = "automatic"
+        result["data_evidence"] = {
+            "provider": "API-Football",
+            "team_history": {
+                "home_verified_matches": len(home_history),
+                "away_verified_matches": len(away_history),
+                "minimum_matches_per_team": 10,
+            },
+            "league_reference": {
+                "verified_matches": len(valid_league_matches),
+                "minimum_matches": 20,
+                "home_average_goals": league_home_avg,
+                "away_average_goals": league_away_avg,
+            },
+            "input_averages": {
+                "home_attack": home_attack,
+                "home_defense": home_defense,
+                "away_attack": away_attack,
+                "away_defense": away_defense,
+            },
+        }
+
+        return result
+
+    except HTTPException:
+        raise
+    except APISportsError as error:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": error.code,
+                "message": f"Error de API-Football: {error}",
+            },
+        )
+    except (ValueError, ZeroDivisionError) as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Error recuperando datos: {error}",
+        )
 
 
 # Consultas de catálogo para la pantalla de partidos.
