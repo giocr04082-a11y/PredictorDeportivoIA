@@ -51,11 +51,17 @@ def _collect_observations(matches, metric):
             observations.append((count, float(minutes)))
             continue
 
-        if (
-            isinstance(fixture_id, bool)
-            or not isinstance(fixture_id, int)
-            or fixture_id <= 0
-        ):
+        if isinstance(fixture_id, bool):
+            continue
+
+        if isinstance(fixture_id, int):
+            if fixture_id <= 0:
+                continue
+        elif isinstance(fixture_id, str):
+            fixture_id = fixture_id.strip()
+            if not fixture_id:
+                continue
+        else:
             continue
 
         if fixture_id in conflicts:

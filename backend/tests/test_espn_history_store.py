@@ -215,3 +215,71 @@ def test_unknown_fixture_returns_none(tmp_path):
     db = tmp_path / "test.sqlite3"
 
     assert get_fixture_bundle("missing", db) is None
+
+
+def test_empty_player_batch_preserves_existing_player_history(
+    tmp_path, sample_fixture, sample_teams, sample_players
+):
+    db = tmp_path / "preserve_players.sqlite3"
+
+    save_fixture_bundle(
+        fixture=sample_fixture,
+        team_stats=sample_teams,
+        player_stats=sample_players,
+        source="open-matchday",
+        db_path=db,
+    )
+
+    before = get_fixture_bundle(sample_fixture["fixture_id"], db_path=db)
+    assert len(before["players"]) == len(sample_players)
+
+    # Una nueva descarga trae el partido y los equipos, pero ningún jugador.
+    save_fixture_bundle(
+        fixture=sample_fixture,
+        team_stats=sample_teams,
+        player_stats=[],
+        source="open-matchday",
+        db_path=db,
+    )
+
+    after = get_fixture_bundle(sample_fixture["fixture_id"], db_path=db)
+
+    assert after["players"] == before["players"]
+    assert len(after["players"]) == len(sample_players)
+
+
+def test_valid_new_player_batch_replaces_previous_history(
+    tmp_path, sample_fixture, sample_teams, sample_players
+):
+    db = tmp_path / "replace_players.sqlite3"
+
+    save_fixture_bundle(
+        fixture=sample_fixture,
+        team_stats=sample_teams,
+        player_stats=sample_players,
+        source="open-matchday",
+        db_path=db,
+    )
+
+    replacement = [{
+        "player_id": "2001",
+        "player_name": "Jugador actualizado",
+        "team_id": "219",
+        "appearances": 1,
+        "minutes_played": 90,
+        "total_shots": 2,
+        "shots_on_target": 1,
+    }]
+
+    save_fixture_bundle(
+        fixture=sample_fixture,
+        team_stats=sample_teams,
+        player_stats=replacement,
+        source="open-matchday",
+        db_path=db,
+    )
+
+    after = get_fixture_bundle(sample_fixture["fixture_id"], db_path=db)
+
+    assert len(after["players"]) == 1
+    assert after["players"][0]["player_id"] == "2001"

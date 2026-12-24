@@ -9,6 +9,7 @@ from app.core.config import (
 
 from app.api.v1.football import router as football_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.sources import router as sources_router
 
 
 app = FastAPI(
@@ -20,6 +21,7 @@ app = FastAPI(
 
 
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(sources_router, prefix="/api/v1")
 app.include_router(
     football_router,
     prefix="/api/v1",

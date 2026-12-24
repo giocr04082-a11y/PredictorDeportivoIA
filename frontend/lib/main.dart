@@ -1152,7 +1152,13 @@ final children = <Widget>[];
         playerChildren.add(const Divider(height: 22));
 
         if (markets is Map) {
-playerChildren.add(
+          playerChildren.add(
+            _playerShotMarketCard(
+              'TIROS TOTALES',
+              markets['total_shots'],
+            ),
+          );
+          playerChildren.add(
             _playerShotMarketCard(
               'TIROS A PUERTA',
               markets['shots_on_target'],

@@ -417,6 +417,86 @@ def _add_player_injuries(context, team_side, injuries):
     return context.model_copy(update={field: players})
 
 
+def _collect_open_matchday_player_fallback(
+    data_service, request, player, team_id, last=30
+):
+    """Obtiene un historial individual independiente de Open-Matchday."""
+    if (
+        request.league_id != 262
+        or request.season != 2026
+        or data_service is None
+        or not callable(getattr(data_service, "get_teams", None))
+    ):
+        return None
+
+    try:
+        from app.engines.football.markets.open_matchday_player_history import (
+            collect_open_matchday_player_history,
+            resolve_open_matchday_player_identity,
+        )
+
+        payload = data_service.get_teams(262, 2026)
+        entries = payload.get("response", []) if isinstance(payload, dict) else payload
+        if not isinstance(entries, list):
+            return None
+
+        team_name = None
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            team = entry.get("team", entry)
+            if not isinstance(team, dict):
+                continue
+            if team.get("id") == team_id:
+                candidate = team.get("name")
+                if isinstance(candidate, str) and candidate.strip():
+                    team_name = candidate.strip()
+                    break
+
+        if not team_name:
+            return None
+
+        identity = resolve_open_matchday_player_identity(
+            player_name=player.player_name,
+            team_name=team_name,
+            season=2026,
+            competition="MEX_1_liga-mx",
+        )
+        if not isinstance(identity, dict) or identity.get("status") != "available":
+            return None
+
+        collected = collect_open_matchday_player_history(
+            player_id=identity.get("player_id"),
+            team_id=identity.get("team_id"),
+            season=2026,
+            competition="MEX_1_liga-mx",
+            last=last,
+        )
+        if not isinstance(collected, dict) or collected.get("status") != "available":
+            return None
+
+        matches = collected.get("history")
+        if not isinstance(matches, list) or len(matches) < 10:
+            return None
+
+        return {
+            "matches": matches,
+            "source": "open-matchday",
+            "evidence": {
+                "source": "open-matchday",
+                "collection_complete": True,
+                "verified": True,
+                "matches_collected": len(matches),
+                "required_matches": 10,
+                "native_player_id": identity.get("player_id"),
+                "native_team_id": identity.get("team_id"),
+            },
+        }
+    except Exception:
+        # Un fallo de la fuente secundaria no debe romper API-Football.
+        return None
+
+
 def _build_player_shots_markets(data_service, context, request):
     """Calcula mercados individuales usando historial verificable."""
     result = {"home": [], "away": []}
@@ -589,6 +669,35 @@ def _build_player_shots_markets(data_service, context, request):
                 history,
                 expected_minutes=minutes_estimate["minutes"],
             )
+
+            # Open-Matchday es una fuente secundaria independiente:
+            # nunca se mezclan sus partidos con los de API-Football.
+            market_statuses = {
+                item.get("status") for item in markets.values()
+                if isinstance(item, dict)
+            }
+            if market_statuses and market_statuses == {"insufficient_data"}:
+                open_history = _collect_open_matchday_player_fallback(
+                    data_service=data_service,
+                    request=request,
+                    player=player,
+                    team_id=team_id,
+                    last=30,
+                )
+                if open_history is not None:
+                    history = open_history
+                    # Open-Matchday no identifica si cada aparición histórica
+                    # fue como titular o suplente. Usamos todas las apariciones
+                    # válidas sin atribuirles un rol que la fuente no confirma.
+                    minutes_estimate = estimate_expected_minutes(
+                        history=history,
+                        lineup_role=None,
+                        supplied_expected_minutes=player.expected_minutes,
+                    )
+                    markets = calculate_player_shots_markets(
+                        history,
+                        expected_minutes=minutes_estimate["minutes"],
+                    )
 
             statuses = {item["status"] for item in markets.values()}
 
@@ -770,8 +879,278 @@ def _build_referee_card_analysis(data_service, request):
     return result
 
 
+
+def _collect_open_matchday_team_histories(data_service, request, last=10):
+    """
+    Recupera estadísticas colectivas verificadas de open-matchday.
+    Solo integra Liga MX 2026 y relaciona equipos mediante sus nombres
+    oficiales de API-Football. No convierte IDs entre proveedores.
+    """
+    import re
+    import sqlite3
+    import unicodedata
+
+    if (
+        request.league_id != 262
+        or request.season != 2026
+        or not callable(getattr(data_service, "get_teams", None))
+    ):
+        return None
+
+    try:
+        from app.services.espn_history_store import DEFAULT_DB_PATH
+
+        db_path = DEFAULT_DB_PATH
+        if not db_path.exists():
+            return None
+
+        payload = data_service.get_teams(262, 2026)
+        entries = payload.get("response", []) if isinstance(payload, dict) else payload
+
+        if not isinstance(entries, list):
+            return None
+
+        requested_ids = {
+            request.home_team_id,
+            request.away_team_id,
+        }
+        names_by_id = {}
+
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+
+            team = entry.get("team", entry)
+            if not isinstance(team, dict):
+                continue
+
+            team_id = team.get("id")
+            name = team.get("name")
+
+            if (
+                isinstance(team_id, int)
+                and not isinstance(team_id, bool)
+                and team_id in requested_ids
+                and isinstance(name, str)
+                and name.strip()
+            ):
+                names_by_id[team_id] = name.strip()
+
+        if not all(team_id in names_by_id for team_id in requested_ids):
+            return None
+
+        def normalize(value):
+            value = unicodedata.normalize("NFKD", str(value))
+            value = "".join(c for c in value if not unicodedata.combining(c))
+            return re.sub(r"[^a-z0-9]", "", value.casefold())
+
+        home_name = names_by_id[request.home_team_id]
+        away_name = names_by_id[request.away_team_id]
+        home_key = normalize(home_name)
+        away_key = normalize(away_name)
+
+        if not home_key or not away_key or home_key == away_key:
+            return None
+
+        sql = """
+            SELECT
+                f.fixture_id,
+                f.event_date,
+                f.home_team_name,
+                f.away_team_name,
+
+                h.total_shots AS h_total_shots,
+                h.shots_on_target AS h_shots_on_target,
+                h.corners AS h_corners,
+                h.yellow_cards AS h_yellow_cards,
+                h.red_cards AS h_red_cards,
+
+                a.total_shots AS a_total_shots,
+                a.shots_on_target AS a_shots_on_target,
+                a.corners AS a_corners,
+                a.yellow_cards AS a_yellow_cards,
+                a.red_cards AS a_red_cards
+
+            FROM fixtures f
+
+            JOIN team_fixture_stats h
+              ON h.fixture_id = f.fixture_id
+             AND h.team_id = f.home_team_id
+
+            JOIN team_fixture_stats a
+              ON a.fixture_id = f.fixture_id
+             AND a.team_id = f.away_team_id
+
+            WHERE f.competition = ?
+              AND f.season = ?
+              AND f.status = 'FT'
+
+              AND EXISTS (
+                  SELECT 1
+                  FROM data_sources ds
+                  WHERE ds.fixture_id = f.fixture_id
+                    AND ds.source_name = 'open-matchday'
+                    AND ds.integrity_status = 'validated'
+              )
+
+            ORDER BY f.event_date DESC, f.fixture_id DESC
+        """
+
+        with sqlite3.connect(str(db_path)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                sql, ("MEX_1_liga-mx", 2026)
+            ).fetchall()
+
+        metrics = (
+            "total_shots",
+            "shots_on_target",
+            "corners",
+            "yellow_cards",
+            "red_cards",
+            "total_cards",
+        )
+
+        histories = {
+            "home": {
+                "team_id": request.home_team_id,
+                "team_name": home_name,
+                "matches": [],
+            },
+            "away": {
+                "team_id": request.away_team_id,
+                "team_name": away_name,
+                "matches": [],
+            },
+        }
+
+        def valid_value(value):
+            return (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and value >= 0
+            )
+
+        for row in rows:
+            fixture_id = row["fixture_id"]
+            if not isinstance(fixture_id, str) or not fixture_id.strip():
+                continue
+
+            normalized_home = normalize(row["home_team_name"])
+            normalized_away = normalize(row["away_team_name"])
+
+            if normalized_home == home_key:
+                side = "home"
+                own_prefix = "h"
+                opponent_prefix = "a"
+            elif normalized_away == home_key:
+                side = "home"
+                own_prefix = "a"
+                opponent_prefix = "h"
+            else:
+                side = None
+
+            if normalized_home == away_key:
+                away_side = "away"
+                away_own_prefix = "h"
+                away_opponent_prefix = "a"
+            elif normalized_away == away_key:
+                away_side = "away"
+                away_own_prefix = "a"
+                away_opponent_prefix = "h"
+            else:
+                away_side = None
+
+            for target_side, own, opponent in (
+                (side, own_prefix if side else None, opponent_prefix if side else None),
+                (
+                    away_side,
+                    away_own_prefix if away_side else None,
+                    away_opponent_prefix if away_side else None,
+                ),
+            ):
+                if target_side is None:
+                    continue
+
+                history_matches = histories[target_side]["matches"]
+                if len(history_matches) >= last:
+                    continue
+
+                own_values = {
+                    metric: row[f"{own}_{metric}"]
+                    for metric in (
+                        "total_shots",
+                        "shots_on_target",
+                        "corners",
+                        "yellow_cards",
+                        "red_cards",
+                    )
+                }
+
+                opponent_values = {
+                    metric: row[f"{opponent}_{metric}"]
+                    for metric in (
+                        "total_shots",
+                        "shots_on_target",
+                        "corners",
+                        "yellow_cards",
+                        "red_cards",
+                    )
+                }
+
+                if (
+                    valid_value(own_values["yellow_cards"])
+                    and valid_value(own_values["red_cards"])
+                ):
+                    own_values["total_cards"] = (
+                        own_values["yellow_cards"] + own_values["red_cards"]
+                    )
+                else:
+                    own_values["total_cards"] = None
+
+                if (
+                    valid_value(opponent_values["yellow_cards"])
+                    and valid_value(opponent_values["red_cards"])
+                ):
+                    opponent_values["total_cards"] = (
+                        opponent_values["yellow_cards"]
+                        + opponent_values["red_cards"]
+                    )
+                else:
+                    opponent_values["total_cards"] = None
+
+                match_totals = {}
+                for metric in metrics:
+                    first = own_values[metric]
+                    second = opponent_values[metric]
+
+                    if valid_value(first) and valid_value(second):
+                        match_totals[metric] = first + second
+                    else:
+                        match_totals[metric] = None
+
+                history_match = {
+                    "fixture_id": fixture_id,
+                    "date": row["event_date"],
+                    **own_values,
+                    "match_totals": match_totals,
+                }
+
+                history_matches.append(history_match)
+
+        if not histories["home"]["matches"] and not histories["away"]["matches"]:
+            return None
+
+        return histories
+
+    except Exception:
+        # Si la fuente local no puede leerse, el constructor conserva
+        # su ruta normal de API-Football.
+        return None
+
+
 def _build_team_markets(data_service, request):
-    """Construye mercados colectivos independientes por equipo y totales."""
+    """Construye mercados colectivos sin mezclar historiales de proveedores."""
     if (
         data_service is None
         or not callable(getattr(data_service, "get_completed_fixture_ids", None))
@@ -798,36 +1177,96 @@ def _build_team_markets(data_service, request):
         "total_cards",
     )
 
+    def valid_value(value):
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value >= 0
+        )
+
+    def has_minimum_evidence(histories, minimum=10):
+        """Exige diez observaciones válidas por equipo y mercado."""
+        if not isinstance(histories, dict):
+            return False
+
+        for side in ("home", "away"):
+            history = histories.get(side)
+            if not isinstance(history, dict):
+                return False
+
+            matches = history.get("matches")
+            if not isinstance(matches, list):
+                return False
+
+            for metric in metrics:
+                count = sum(
+                    1 for match in matches
+                    if isinstance(match, dict)
+                    and valid_value(match.get(metric))
+                )
+                if count < minimum:
+                    return False
+
+        # Los totales se validan por partido, no sumando dos veces
+        # el mismo encuentro desde los historiales de ambos equipos.
+        home_matches = histories["home"]["matches"]
+        for metric in metrics:
+            count = sum(
+                1 for match in home_matches
+                if isinstance(match, dict)
+                and isinstance(match.get("match_totals"), dict)
+                and valid_value(match["match_totals"].get(metric))
+            )
+            if count < minimum:
+                return False
+
+        return True
+
     histories = {}
+
+    local_histories = _collect_open_matchday_team_histories(
+        data_service=data_service,
+        request=request,
+        last=10,
+    )
+
+    use_local = has_minimum_evidence(local_histories, minimum=10)
+
+    if use_local:
+        histories = {
+            "home": local_histories["home"],
+            "away": local_histories["away"],
+        }
+    else:
+        # Respaldo completo: ambos equipos proceden de API-Football.
+        # Nunca se mezclan partidos locales y externos en un mismo cálculo.
+        for side, team_id in (
+            ("home", request.home_team_id),
+            ("away", request.away_team_id),
+        ):
+            histories[side] = collect_team_match_history(
+                data_service=data_service,
+                league_id=request.league_id,
+                season=request.season,
+                team_id=team_id,
+                last=10,
+            )
+
     team_results = {}
 
     for side, team_id in (
         ("home", request.home_team_id),
         ("away", request.away_team_id),
     ):
-        history = collect_team_match_history(
-            data_service=data_service,
-            league_id=request.league_id,
-            season=request.season,
-            team_id=team_id,
-            last=10,
-        )
-
-        histories[side] = history
-
-        # Cada mercado se evalúa con sus propias observaciones válidas.
-        # La completitud global no invalida métricas que sí tienen muestra.
+        history = histories[side]
         team_results[side] = {
             "team_id": team_id,
             "markets": {
-                metric: calculate_team_metric_probabilities(
-                    history, metric
-                )
+                metric: calculate_team_metric_probabilities(history, metric)
                 for metric in metrics
             },
         }
 
-    # Los totales usan la evidencia válida conservada por fixture.
     total_markets = {
         metric: calculate_match_total_probabilities(
             list(histories.values()),
@@ -854,7 +1293,6 @@ def _build_team_markets(data_service, request):
         "away": team_results["away"],
         "match_totals": {"markets": total_markets},
     }
-
 
 
 def _add_fixture_lineup_players(

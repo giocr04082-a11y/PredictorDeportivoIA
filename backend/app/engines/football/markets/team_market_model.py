@@ -21,6 +21,24 @@ def _validate_metric(metric):
         raise ValueError("Métrica colectiva no reconocida.")
 
 
+
+def _valid_fixture_id(fixture_id):
+    """Acepta IDs positivos numéricos o identificadores textuales reales."""
+    if isinstance(fixture_id, bool):
+        return False
+    if isinstance(fixture_id, int):
+        return fixture_id > 0
+    if isinstance(fixture_id, str):
+        value = fixture_id.strip()
+        return bool(value) and not value.isdigit()
+    return False
+    if isinstance(fixture_id, int):
+        return fixture_id > 0
+    if isinstance(fixture_id, str):
+        return bool(fixture_id.strip())
+    return False
+
+
 def _poisson_tail(expected, threshold):
     if expected == 0:
         return 0.0
@@ -83,8 +101,7 @@ def calculate_team_metric_probabilities(history, metric):
 
         if (
             isinstance(fixture_id, bool)
-            or not isinstance(fixture_id, int)
-            or fixture_id <= 0
+            or not _valid_fixture_id(fixture_id)
             or isinstance(value, bool)
             or not isinstance(value, int)
             or value < 0
@@ -128,8 +145,7 @@ def calculate_match_total_probabilities(histories, metric):
 
             if (
                 isinstance(fixture_id, bool)
-                or not isinstance(fixture_id, int)
-                or fixture_id <= 0
+                or not _valid_fixture_id(fixture_id)
                 or isinstance(value, bool)
                 or not isinstance(value, int)
                 or value < 0

@@ -1,3 +1,4 @@
+from app.services.entity_identity import canonical_team_key
 from app.services.apisports_client import APISportsClient
 
 
@@ -207,6 +208,7 @@ class FootballDataService:
 
         return fixtures[:max_matches]
 
+
     def get_recent_team_form(
         self,
         league_id: int,
@@ -214,31 +216,62 @@ class FootballDataService:
         team_id: int,
         last: int = 5,
     ) -> list[dict]:
-        from datetime import datetime, timezone
+        from datetime import datetime, timezone, timedelta
+        import re
+        import sqlite3
+        import unicodedata
+        from pathlib import Path
 
         if isinstance(team_id, bool) or not isinstance(team_id, int) or team_id <= 0:
             raise ValueError("team_id must be a positive integer")
         if isinstance(last, bool) or not isinstance(last, int) or not 1 <= last <= 99:
             raise ValueError("last must be an integer between 1 and 99")
 
-        response = self.get_fixtures(
-            league_id=league_id,
-            season=season,
-            team_id=team_id,
-            last=last,
-            status="FT-AET-PEN",
-        )
+        def parse_date(value):
+            if not isinstance(value, str) or not value.strip():
+                return None
+            try:
+                parsed = datetime.fromisoformat(
+                    value.strip().replace("Z", "+00:00")
+                )
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return parsed.astimezone(timezone.utc)
+            except ValueError:
+                return None
+
+        def normalize_name(value):
+            if not isinstance(value, str):
+                return ""
+            value = unicodedata.normalize("NFKD", value)
+            value = "".join(
+                char for char in value
+                if not unicodedata.combining(char)
+            )
+            return re.sub(r"[^a-z0-9]+", "", value.casefold())
+
+        accepted = []
+        seen_ids = set()
+        seen_fallback = set()
+
+        # 1. Fuente principal: API-Football.
+        try:
+            response = self.get_fixtures(
+                league_id=league_id,
+                season=season,
+                team_id=team_id,
+                last=last,
+                status="FT-AET-PEN",
+            )
+        except Exception:
+            response = []
 
         if isinstance(response, dict):
             response = response.get("response", [])
         if not isinstance(response, list):
             response = []
 
-        accepted = []
-        seen_ids = set()
-        seen_fallback = set()
-
-        for index, item in enumerate(response or []):
+        for index, item in enumerate(response):
             if not isinstance(item, dict):
                 continue
 
@@ -252,7 +285,11 @@ class FootballDataService:
                 continue
 
             status_data = fixture.get("status")
-            status = status_data.get("short") if isinstance(status_data, dict) else None
+            status = (
+                status_data.get("short")
+                if isinstance(status_data, dict)
+                else None
+            )
             if status not in ("FT", "AET", "PEN"):
                 continue
 
@@ -266,33 +303,44 @@ class FootballDataService:
             home_goals = goals.get("home")
             away_goals = goals.get("away")
 
-            if any(isinstance(x, bool) or not isinstance(x, int) or x <= 0 for x in (home_id, away_id)):
+            if any(
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value <= 0
+                for value in (home_id, away_id)
+            ):
                 continue
             if home_id == away_id or team_id not in (home_id, away_id):
                 continue
-            if any(isinstance(x, bool) or not isinstance(x, int) or x < 0 for x in (home_goals, away_goals)):
+            if any(
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+                for value in (home_goals, away_goals)
+            ):
                 continue
 
             fixture_id = fixture.get("id")
-            valid_id = isinstance(fixture_id, int) and not isinstance(fixture_id, bool) and fixture_id > 0
+            valid_id = (
+                isinstance(fixture_id, int)
+                and not isinstance(fixture_id, bool)
+                and fixture_id > 0
+            )
 
-            date_key = None
-            raw_date = fixture.get("date")
-            if isinstance(raw_date, str) and raw_date.strip():
-                try:
-                    date_key = datetime.fromisoformat(raw_date.strip().replace("Z", "+00:00"))
-                    if date_key.tzinfo is None:
-                        date_key = date_key.replace(tzinfo=timezone.utc)
-                    else:
-                        date_key = date_key.astimezone(timezone.utc)
-                except ValueError:
-                    pass
-
-            fallback_key = (date_key, home_id, away_id) if date_key is not None else None
+            date_key = parse_date(fixture.get("date"))
+            fallback_key = (
+                (date_key, home_id, away_id)
+                if date_key is not None
+                else None
+            )
 
             if valid_id and fixture_id in seen_ids:
                 continue
-            if not valid_id and fallback_key is not None and fallback_key in seen_fallback:
+            if (
+                not valid_id
+                and fallback_key is not None
+                and fallback_key in seen_fallback
+            ):
                 continue
 
             if valid_id:
@@ -302,24 +350,194 @@ class FootballDataService:
 
             if team_id == home_id:
                 team_goals, opponent_goals = home_goals, away_goals
+                team_name = home.get("name")
+                opponent_name = away.get("name")
             else:
                 team_goals, opponent_goals = away_goals, home_goals
+                team_name = away.get("name")
+                opponent_name = home.get("name")
 
             accepted.append({
                 "team_goals": team_goals,
                 "opponent_goals": opponent_goals,
                 "_date": date_key,
                 "_index": index,
+                "_team_name": team_name,
+                "_opponent_name": opponent_name,
+                "_source": "api-football",
             })
 
-        dated = [match for match in accepted if match["_date"] is not None]
+        # 2. Fuente complementaria: OpenFootball.
+        # Solo Liga MX y solo registros con procedencia validada.
+        if league_id == 262:
+            try:
+                catalog = self.get_teams(league_id, season)
+                if isinstance(catalog, dict):
+                    catalog = catalog.get("response", [])
+                if not isinstance(catalog, list):
+                    catalog = []
+
+                official_team_name = None
+
+                for item in catalog:
+                    if not isinstance(item, dict):
+                        continue
+                    team = item.get("team", item)
+                    if not isinstance(team, dict):
+                        continue
+
+                    if team.get("id") == team_id:
+                        official_team_name = team.get("name")
+                        break
+
+                if official_team_name:
+                    target_name = canonical_team_key(official_team_name, "api-football")
+                    database = (
+                        Path(__file__).resolve().parents[2]
+                        / "data"
+                        / "espn_history.sqlite3"
+                    )
+
+                    if database.exists():
+                        with sqlite3.connect(database) as connection:
+                            connection.row_factory = sqlite3.Row
+                            rows = connection.execute("""
+                                SELECT
+                                    f.fixture_id,
+                                    f.event_date,
+                                    f.home_team_name,
+                                    f.away_team_name,
+                                    f.home_score,
+                                    f.away_score,
+                                    f.season
+                                FROM fixtures f
+                                INNER JOIN data_sources d
+                                    ON d.fixture_id = f.fixture_id
+                                WHERE d.source_name = 'openfootball'
+                                  AND d.integrity_status = 'validated'
+                                  AND f.competition = 'Liga MX'
+                                  AND f.home_score IS NOT NULL
+                                  AND f.away_score IS NOT NULL
+                                ORDER BY f.event_date ASC
+                            """).fetchall()
+
+                        # No incorporar temporadas antiguas sin límite:
+                        # se usa una ventana móvil de 365 días respecto
+                        # al último partido válido de API-Football.
+                        api_dates = [
+                            match["_date"]
+                            for match in accepted
+                            if match.get("_source") == "api-football"
+                            and match.get("_date") is not None
+                        ]
+                        reference_date = (
+                            max(api_dates)
+                            if api_dates
+                            else datetime.now(timezone.utc)
+                        )
+                        cutoff_date = (
+                            reference_date - timedelta(days=365)
+                        ).date()
+
+                        rows = [
+                            row for row in rows
+                            if (
+                                parse_date(row["event_date"]) is not None
+                                and cutoff_date
+                                <= parse_date(row["event_date"]).date()
+                                <= reference_date.date()
+                            )
+                        ]
+
+                        existing_keys = set()
+                        for match in accepted:
+                            match_date = match["_date"]
+                            if match_date is None:
+                                continue
+                            existing_keys.add((
+                                match_date.date().isoformat(),
+                                canonical_team_key(
+                                    match["_team_name"], "api-football"
+                                ),
+                                canonical_team_key(
+                                    match["_opponent_name"], "api-football"
+                                ),
+                            ))
+
+                        for index, row in enumerate(rows):
+                            home_name = row["home_team_name"]
+                            away_name = row["away_team_name"]
+                            home_key = canonical_team_key(home_name, "openfootball")
+                            away_key = canonical_team_key(away_name, "openfootball")
+
+                            if target_name == home_key:
+                                team_goals = row["home_score"]
+                                opponent_goals = row["away_score"]
+                                opponent_name = away_name
+                            elif target_name == away_key:
+                                team_goals = row["away_score"]
+                                opponent_goals = row["home_score"]
+                                opponent_name = home_name
+                            else:
+                                continue
+
+                            if any(
+                                isinstance(value, bool)
+                                or not isinstance(value, int)
+                                or value < 0
+                                for value in (team_goals, opponent_goals)
+                            ):
+                                continue
+
+                            date_key = parse_date(row["event_date"])
+                            if date_key is None:
+                                continue
+
+                            duplicate_key = (
+                                date_key.date().isoformat(),
+                                target_name,
+                                canonical_team_key(
+                                    opponent_name, "openfootball"
+                                ),
+                            )
+                            if duplicate_key in existing_keys:
+                                continue
+
+                            existing_keys.add(duplicate_key)
+                            accepted.append({
+                                "team_goals": team_goals,
+                                "opponent_goals": opponent_goals,
+                                "_date": date_key,
+                                "_index": index,
+                                "_team_name": official_team_name,
+                                "_opponent_name": opponent_name,
+                                "_source": "openfootball",
+                            })
+
+            except Exception:
+                # Un fallo de la fuente complementaria no invalida
+                # los resultados ya recuperados de API-Football.
+                pass
+
+        # 3. Orden cronológico y eliminación de metadatos internos.
+        dated = [
+            match for match in accepted
+            if match["_date"] is not None
+        ]
+
         if dated:
-            accepted = sorted(dated, key=lambda match: (match["_date"], match["_index"]))
+            accepted = sorted(
+                dated,
+                key=lambda match: (match["_date"], match["_index"]),
+            )
         else:
             accepted.sort(key=lambda match: match["_index"])
 
         return [
-            {"team_goals": match["team_goals"], "opponent_goals": match["opponent_goals"]}
+            {
+                "team_goals": match["team_goals"],
+                "opponent_goals": match["opponent_goals"],
+            }
             for match in accepted[-last:]
         ]
 

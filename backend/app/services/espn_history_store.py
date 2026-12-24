@@ -105,6 +105,7 @@ def init_database(db_path=None):
                 team_id TEXT NOT NULL,
                 appearances INTEGER NOT NULL
                     CHECK (appearances IN (0, 1)),
+                minutes_played INTEGER,
                 total_shots INTEGER,
                 shots_on_target INTEGER,
                 PRIMARY KEY (fixture_id, player_id),
@@ -133,6 +134,18 @@ def init_database(db_path=None):
             CREATE INDEX IF NOT EXISTS idx_player_stats_player
                 ON player_fixture_stats(player_id, fixture_id);
         """)
+        # Migración compatible: conserva todos los registros existentes.
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(player_fixture_stats)"
+            ).fetchall()
+        }
+        if "minutes_played" not in columns:
+            connection.execute(
+                "ALTER TABLE player_fixture_stats ADD COLUMN minutes_played INTEGER"
+            )
+            connection.commit()
     finally:
         connection.close()
 
@@ -193,12 +206,36 @@ def save_fixture_bundle(
             for metric in TEAM_METRICS
         ]
 
+        team_name = row.get("team_name")
+        if not isinstance(team_name, str) or not team_name.strip():
+            raise ValueError("Cada equipo debe tener un nombre válido")
+
+        # No aceptar equipos adicionales ni omitir local/visitante.
         normalized_teams.append((
             fixture_id,
             team_id,
-            row.get("team_name"),
+            team_name.strip(),
             *metrics,
         ))
+
+        # Rechazar contradicciones en las métricas colectivas.
+        values = dict(zip(TEAM_METRICS, metrics))
+        shots = values.get("total_shots")
+        shots_on_target = values.get("shots_on_target")
+        if (
+            shots is not None
+            and shots_on_target is not None
+            and shots_on_target > shots
+        ):
+            raise ValueError(
+                f"Tiros a puerta superiores a tiros totales: {team_id}"
+            )
+
+    if seen_teams != {home_id, away_id}:
+        raise ValueError(
+            "team_stats debe contener exactamente al equipo local "
+            "y al visitante, sin duplicados ni equipos adicionales"
+        )
 
     normalized_players = []
     seen_players = set()
@@ -209,6 +246,18 @@ def save_fixture_bundle(
 
         player_id = _identifier(row.get("player_id"), "player_id")
         team_id = _identifier(row.get("team_id"), "team_id")
+
+        if team_id not in {home_id, away_id}:
+            raise ValueError(
+                f"El jugador {player_id} pertenece a un equipo "
+                "que no participa en este partido"
+            )
+
+        player_name = row.get("player_name")
+        if not isinstance(player_name, str) or not player_name.strip():
+            raise ValueError(
+                f"El jugador {player_id} no tiene un nombre válido"
+            )
 
         if player_id in seen_players:
             raise ValueError(f"Jugador duplicado: {player_id}")
@@ -223,17 +272,46 @@ def save_fixture_bundle(
         ):
             raise ValueError("appearances debe ser 0 o 1")
 
+        minutes_played = _optional_int(
+            row.get("minutes_played"), "minutes_played"
+        )
+        if minutes_played is not None and minutes_played > 130:
+            raise ValueError("minutes_played no puede superar 130")
+
+        if appearances == 0 and minutes_played is not None and minutes_played > 0:
+            raise ValueError(
+                "Un jugador sin aparición no puede tener minutos jugados"
+            )
+        if appearances == 1 and minutes_played == 0:
+            raise ValueError(
+                "Un jugador con aparición no puede tener cero minutos"
+            )
+
         metrics = [
             _optional_int(row.get(metric), metric)
             for metric in PLAYER_METRICS
         ]
 
+        player_values = dict(zip(PLAYER_METRICS, metrics))
+        shots = player_values.get("total_shots")
+        shots_on_target = player_values.get("shots_on_target")
+
+        if (
+            shots is not None
+            and shots_on_target is not None
+            and shots_on_target > shots
+        ):
+            raise ValueError(
+                f"Tiros a puerta superiores a tiros totales: {player_id}"
+            )
+
         normalized_players.append((
             fixture_id,
             player_id,
-            row.get("player_name"),
+            player_name.strip(),
             team_id,
             appearances,
+            minutes_played,
             *metrics,
         ))
 
@@ -289,10 +367,6 @@ def save_fixture_bundle(
                 "DELETE FROM team_fixture_stats WHERE fixture_id = ?",
                 (fixture_id,),
             )
-            connection.execute(
-                "DELETE FROM player_fixture_stats WHERE fixture_id = ?",
-                (fixture_id,),
-            )
 
             connection.executemany("""
                 INSERT INTO team_fixture_stats (
@@ -303,13 +377,25 @@ def save_fixture_bundle(
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, normalized_teams)
 
-            connection.executemany("""
-                INSERT INTO player_fixture_stats (
-                    fixture_id, player_id, player_name,
-                    team_id, appearances, total_shots, shots_on_target
+            # Un lote vacío significa que esta fuente no aportó
+            # estadísticas individuales nuevas. No borrar el historial
+            # individual verificado que ya existe para el partido.
+            # Un lote no vacío ya fue validado completamente arriba:
+            # en ese caso sí reemplazamos el conjunto anterior.
+            if normalized_players:
+                connection.execute(
+                    "DELETE FROM player_fixture_stats WHERE fixture_id = ?",
+                    (fixture_id,),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, normalized_players)
+
+                connection.executemany("""
+                    INSERT INTO player_fixture_stats (
+                        fixture_id, player_id, player_name,
+                        team_id, appearances, minutes_played,
+                        total_shots, shots_on_target
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, normalized_players)
 
             connection.execute("""
                 INSERT INTO data_sources (
